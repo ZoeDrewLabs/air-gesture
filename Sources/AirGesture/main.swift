@@ -1,0 +1,3 @@
+import AirGestureKit
+
+AirGestureMain.run()

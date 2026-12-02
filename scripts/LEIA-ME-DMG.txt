@@ -1,0 +1,20 @@
+AIR GESTURE — instalar
+
+1. Arraste "Air Gesture" para a pasta "Aplicativos" (atalho ao lado).
+2. Abra a pasta Aplicativos, clique com o BOTÃO DIREITO em "Air Gesture" e escolha "Abrir".
+   Na janela de aviso, clique em "Abrir" de novo. (Só na primeira vez: o app não é
+   assinado por um desenvolvedor registrado na Apple, então o macOS pergunta.)
+   Se o macOS não mostrar o botão "Abrir": Ajustes do Sistema › Privacidade e Segurança,
+   role até o fim e clique em "Abrir Mesmo Assim".
+3. O ícone de uma mão aparece na barra de menus, lá em cima. Autorize:
+   • Câmera (para ver a mão)
+   • Acessibilidade (para mover o cursor e clicar)
+     Ajustes do Sistema › Privacidade e Segurança › Acessibilidade › ligue "Air Gesture".
+
+Gestos:
+  apontar com o indicador = mover o cursor      pinça (polegar + indicador) = clicar
+  pinça e mover = arrastar                       indicador + médio para cima/baixo = rolar
+  punho = segurar o cursor e reposicionar a mão  mão aberta → punho → empurrão p/ direita = minimizar
+
+Desligar: clique na mão da barra de menus › Desligar.
+Requer macOS 15 (Sequoia) ou mais novo.

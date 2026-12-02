@@ -1,0 +1,101 @@
+# Air Gesture
+
+Controle o cursor do Mac com a mão, na frente da webcam. Aponte com o indicador para mover, faça uma pinça
+(polegar + indicador) para clicar e arrastar, e use dois dedos para rolar a página.
+
+Tudo roda no seu Mac, com o Vision da Apple: nenhuma imagem é gravada nem enviada para lugar nenhum.
+
+- App de barra de menus (ícone de mão lá em cima), sem ícone no Dock
+- macOS 15 (Sequoia) ou mais novo · Apple Silicon e Intel
+- Funciona junto com o mouse e o trackpad (se você mexer no mouse, o Air Gesture continua dali)
+
+## Instalar (pelo DMG)
+
+1. Abra o `AirGesture-<versão>.dmg` e arraste **Air Gesture** para **Aplicativos**.
+2. Na primeira vez, clique com o **botão direito** em *Air Gesture* (na pasta Aplicativos) › **Abrir** › **Abrir**.
+   O app ainda não é assinado com um Developer ID da Apple, por isso o macOS pergunta.
+   - Se não aparecer o botão *Abrir*: **Ajustes do Sistema › Privacidade e Segurança**, role até o fim e clique em
+     **Abrir Mesmo Assim**.
+   - Pelo Terminal (alternativa): `xattr -dr com.apple.quarantine "/Applications/Air Gesture.app"`
+3. Autorize as duas permissões que o app pede:
+   - **Câmera** — para ver a mão.
+   - **Acessibilidade** — para mover o cursor, clicar e rolar:
+     **Ajustes do Sistema › Privacidade e Segurança › Acessibilidade** › ligue **Air Gesture**.
+     Assim que a chave liga, o Air Gesture liga sozinho.
+
+> Atualizou o app e o cursor parou de obedecer? Em *Acessibilidade*, remova o Air Gesture (−) e adicione de novo
+> (+), ou desligue e ligue a chave. Sem Developer ID, cada versão nova tem uma assinatura diferente e o macOS pede
+> a autorização outra vez.
+
+## Gestos
+
+Sente a uns 40–80 cm da câmera, com a mão na frente do peito (abaixo do rosto).
+
+| Gesto | O que faz |
+|---|---|
+| Apontar com o indicador e mover a mão | move o cursor (mão parada = cursor parado) |
+| Pinça (encostar polegar e indicador) e soltar | clique |
+| Duas pinças rápidas no mesmo lugar | clique duplo |
+| Pinça, mover com os dedos juntos, abrir | arrastar / selecionar |
+| Indicador + médio esticados, apontando para cima / para baixo | rola a página para cima / para baixo (voltar ao meio para) |
+| Punho fechado | “embreagem”: o cursor fica parado enquanto você reposiciona a mão |
+| Mão aberta → punho → empurrão rápido para a direita | minimiza a janela da frente (⌘M) |
+
+**Mão principal:** a direita, por padrão. A outra mão só assume quando a principal some da imagem por 1 segundo, e
+a principal retoma quando volta. Dá para trocar em *menu › Mão principal* (direita, esquerda ou qualquer uma).
+
+**Menu da mão:** Ligar/Desligar, mão principal, rolagem com 2 dedos, “agarrar e jogar”, permissões e ajuda.
+
+## Compilar
+
+Precisa do Xcode 16 ou mais novo (Swift 6).
+
+```bash
+swift build -c release        # compila
+swift test                    # testes
+./scripts/build-app.sh        # gera dist/Air Gesture.app e dist/AirGesture-<versão>.dmg
+```
+
+O `build-app.sh` faz um binário universal (arm64 + x86_64), monta o `.app`, assina e cria o DMG com `hdiutil`.
+
+- Sem variáveis: assinatura **ad-hoc** (quem baixar precisa do *botão direito › Abrir* na primeira vez).
+- `SIGN_IDENTITY="Developer ID Application: …"`: assina com Developer ID e *hardened runtime*
+  (`Resources/AirGesture.entitlements` libera a câmera).
+- `SIGN_IDENTITY=… NOTARY_PROFILE=<perfil>`: também envia para a notarização da Apple e grampeia o DMG
+  (perfil criado antes com `xcrun notarytool store-credentials`). Com isso o app abre sem aviso nenhum.
+  Developer ID e notarização exigem a conta paga do Apple Developer Program.
+
+Ícone: `swift scripts/make-icon.swift` gera `Resources/AppIcon.icns` de novo.
+
+## Como funciona
+
+```
+câmera (AVCaptureSession, até 60 qps)
+  → Vision (VNDetectHumanHandPoseRequest, até 2 mãos)
+  → HandLock (escolhe a mão que controla)
+  → AirGestureSession
+       ├─ AirGestureEngine  (cursor: filtro One Euro adaptativo, trava de repouso, pinça = clique/arrasto, punho)
+       ├─ TiltScrollController (rolagem pela direção dos 2 dedos)
+       └─ ClickCounter (clique duplo/triplo nativo)
+  → CGEvent numa fila serial (a ordem desce → arrasta → sobe é mantida)
+```
+
+Tudo é medido em **tempo** (segundos) e em **palmas** (punho → base do dedo médio), nunca em quadros nem em pixels
+da imagem: o mesmo gesto vale a 30 e a 120 qps, perto ou longe da câmera.
+
+| Pasta | O quê |
+|---|---|
+| `Sources/AirGestureKit/Core/` | núcleo puro (sem câmera, sem AppKit) |
+| `Sources/AirGestureKit/Session/` | junta núcleo, rolagem e cliques num quadro só (pura, testada) |
+| `Sources/AirGestureKit/App/` | câmera + Vision, eventos do sistema, permissões, menu |
+| `Tests/AirGestureKitTests/` | testes unitários, simulação de 2 mãos e 50 mil sessões simuladas |
+
+### Testes
+
+`swift test` roda tudo sem tocar na câmera nem no cursor de verdade (os eventos ficam na memória):
+
+- testes unitários do núcleo e da sessão do app;
+- **50 mil sessões simuladas** de uma mão (perfis diferentes de pessoa, tremor, distância, 30–120 qps);
+- **10 mil sessões de duas mãos** (a outra mão atrapalhando, trocando, cruzando).
+
+Para rodar mais rápido: `swift test -c release -Xswiftc -enable-testing`.

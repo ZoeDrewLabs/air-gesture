@@ -1,0 +1,282 @@
+import AppKit
+import AVFoundation
+import Vision
+import CoreGraphics
+
+// MARK: - Câmera + Vision + escolha da mão + sessão do cursor (tudo numa fila serial, fora da MainActor)
+//
+// Adaptado do `GestureCameraFeed`: `AVCaptureSession` → `VNDetectHumanHandPoseRequest` (até 2 mãos) → `HandLock`
+// (mão principal; a outra só assume com a principal fora da imagem) → `AirGestureSession` → `EventPoster`.
+
+/// Configuração que o menu muda ao vivo.
+public struct AirSettings: Sendable, Equatable {
+    /// 1 = direita, -1 = esquerda, 0 = a primeira que aparecer.
+    public var mainHand: Int = 1
+    public var scrollEnabled = true
+    public var minimizeEnabled = true
+    public init() {}
+}
+
+/// O que o menu mostra (vem da fila da câmera, ~4×/s).
+public struct AirStatus: Sendable, Equatable {
+    public var running = false
+    public var activity: AirActivity = .noHand
+    public var fps: Double = 0
+    public var hand: Int?   // 1 direita, -1 esquerda, 0 desconhecida, nil ninguém
+}
+
+final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
+    // Tudo abaixo de `frameQueue` só é tocado NELA (por isso @unchecked Sendable).
+    private let session = AVCaptureSession()
+    private let output = AVCaptureVideoDataOutput()
+    private let controlQueue = DispatchQueue(label: "airgesture.camera.control")
+    private let frameQueue = DispatchQueue(label: "airgesture.vision", qos: .userInteractive)
+    private let request: VNDetectHumanHandPoseRequest = {
+        let r = VNDetectHumanHandPoseRequest()
+        r.maximumHandCount = 2
+        return r
+    }()
+    private let mouse = VirtualMouseConfig()
+    private var handLock = HandLock()
+    private var air: AirGestureSession?
+    private var settings = AirSettings()
+    private var lastEmittedTime: TimeInterval = -.infinity
+    private var lastFrame: TimeInterval = 0
+    private var fps: Double = 0
+    private var lastStatusAt: TimeInterval = 0
+    private var lastStatus = AirStatus()
+    private var layoutAt: TimeInterval = -.infinity
+    private var doubleClickInterval: TimeInterval = 0.5
+    private var savedFormat: (device: AVCaptureDevice, format: AVCaptureDevice.Format, minD: CMTime, maxD: CMTime)?
+
+    private let onStatus: @Sendable (AirStatus) -> Void
+
+    init(onStatus: @escaping @Sendable (AirStatus) -> Void) {
+        self.onStatus = onStatus
+        super.init()
+    }
+
+    func apply(_ s: AirSettings) {
+        frameQueue.async { [self] in
+            settings = s
+            air?.scrollEnabled = s.scrollEnabled
+            air?.minimizeEnabled = s.minimizeEnabled
+        }
+    }
+
+    /// Câmera embutida do Mac primeiro; senão uma externa; por último a padrão.
+    private static func pickDevice() -> AVCaptureDevice? {
+        let found = AVCaptureDevice.DiscoverySession(deviceTypes: [.builtInWideAngleCamera, .external],
+                                                     mediaType: .video, position: .unspecified).devices
+        return found.first { $0.deviceType == .builtInWideAngleCamera } ?? found.first ?? AVCaptureDevice.default(for: .video)
+    }
+
+    /// Liga a câmera. `completion` recebe false se não deu (sem câmera / sem permissão).
+    func start(doubleClickInterval: TimeInterval, completion: @escaping @Sendable (Bool) -> Void) {
+        frameQueue.async { [self] in
+            self.doubleClickInterval = doubleClickInterval
+            air = nil; handLock.reset(); lastEmittedTime = -.infinity; lastFrame = 0; fps = 0
+        }
+        controlQueue.async { [self] in
+            guard let device = Self.pickDevice(), let input = try? AVCaptureDeviceInput(device: device) else {
+                completion(false); return
+            }
+            session.beginConfiguration()
+            for i in session.inputs { session.removeInput(i) }
+            for o in session.outputs { session.removeOutput(o) }
+            guard session.canAddInput(input) else { session.commitConfiguration(); completion(false); return }
+            session.addInput(input)
+            if session.canSetSessionPreset(.high) { session.sessionPreset = .high }
+            output.alwaysDiscardsLateVideoFrames = true
+            // O Vision recebe no máximo 960 px de largura (mesma proporção): menos atraso.
+            var vs: [String: Any] = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange]
+            let dims = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
+            if dims.width > Int32(mouse.visionMaxWidth), dims.width > 0, dims.height > 0 {
+                let w = mouse.visionMaxWidth
+                vs[kCVPixelBufferWidthKey as String] = w
+                vs[kCVPixelBufferHeightKey as String] = Int((Double(w) * Double(dims.height) / Double(dims.width) / 2).rounded()) * 2
+            }
+            output.videoSettings = vs
+            output.setSampleBufferDelegate(self, queue: frameQueue)
+            guard session.canAddOutput(output) else { session.commitConfiguration(); completion(false); return }
+            session.addOutput(output)
+            session.commitConfiguration()
+            applyFrameRate(device, want: Double(mouse.cameraFPS))
+            session.startRunning()
+            completion(session.isRunning)
+        }
+    }
+
+    func stop(completion: (@Sendable () -> Void)? = nil) {
+        controlQueue.async { [self] in
+            output.setSampleBufferDelegate(nil, queue: nil)
+            if session.isRunning { session.stopRunning() }
+            restoreFormat()
+            session.beginConfiguration()
+            for i in session.inputs { session.removeInput(i) }
+            for o in session.outputs { session.removeOutput(o) }
+            session.commitConfiguration()
+            frameQueue.async { [self] in
+                // Pinça/arrasto em andamento: solta o botão (nada fica "preso" apertado).
+                if let a = air, a.engine.phase == .pressed || a.engine.phase == .dragging {
+                    EventPoster.post(.leftUp(a.engine.cursor, clicks: 1))
+                }
+                air = nil
+                lastStatus = AirStatus()
+                onStatus(lastStatus)
+                completion?()
+            }
+        }
+    }
+
+    /// Até 60 quadros/s, se a câmera tiver um formato assim (≥ 640 px). Sem formato = fica no padrão (30).
+    /// O núcleo mede tudo em tempo, então vale nas duas taxas. O formato de antes volta no `stop()`.
+    private func applyFrameRate(_ device: AVCaptureDevice, want: Double) {
+        guard want > 30 else { return }
+        let candidates = device.formats.filter { f in
+            let d = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
+            return d.width >= 640 && f.videoSupportedFrameRateRanges.contains { $0.maxFrameRate >= want - 0.5 }
+        }
+        guard let best = candidates.min(by: {
+            let a = CMVideoFormatDescriptionGetDimensions($0.formatDescription)
+            let b = CMVideoFormatDescriptionGetDimensions($1.formatDescription)
+            return Int(a.width) * Int(a.height) < Int(b.width) * Int(b.height)
+        }), (try? device.lockForConfiguration()) != nil else { return }
+        if savedFormat == nil {
+            savedFormat = (device, device.activeFormat, device.activeVideoMinFrameDuration, device.activeVideoMaxFrameDuration)
+        }
+        device.activeFormat = best
+        let d = CMTime(value: 1, timescale: CMTimeScale(want.rounded()))
+        device.activeVideoMinFrameDuration = d
+        device.activeVideoMaxFrameDuration = d
+        device.unlockForConfiguration()
+    }
+
+    private func restoreFormat() {
+        guard let s = savedFormat else { return }
+        savedFormat = nil
+        guard (try? s.device.lockForConfiguration()) != nil else { return }
+        s.device.activeFormat = s.format
+        s.device.activeVideoMinFrameDuration = s.minD
+        s.device.activeVideoMaxFrameDuration = s.maxD
+        s.device.unlockForConfiguration()
+    }
+
+    // MARK: Quadros (fila do Vision)
+
+    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        let now = ProcessInfo.processInfo.systemUptime
+        if lastFrame > 0 { fps += (1 / max(now - lastFrame, 0.004) - fps) * 0.05 }
+        lastFrame = now
+        guard let pixels = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+
+        // Tempo da captura (relógio monotônico); quadro velho/fora de ordem é descartado.
+        let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        let captured = pts.isValid ? pts.seconds : now
+        let time = abs(captured - now) < 0.5 ? captured : now
+        guard time > lastEmittedTime else { return }
+        lastEmittedTime = time
+
+        if air == nil || now - layoutAt > 2 {
+            layoutAt = now
+            if air == nil {
+                var a = AirGestureSession(layout: .active(), cursor: Self.systemCursor() ?? CGPoint(x: 400, y: 300),
+                                          doubleClickInterval: doubleClickInterval)
+                a.scrollEnabled = settings.scrollEnabled
+                a.minimizeEnabled = settings.minimizeEnabled
+                air = a
+            } else {
+                air?.engine.layout = .active()   // monitor ligado/desligado no meio do uso
+            }
+        }
+
+        var frame = AirHandFrame(time: time, sample: nil, confidence: 0)
+        let handler = VNImageRequestHandler(cvPixelBuffer: pixels, orientation: .up, options: [:])
+        if (try? handler.perform([request])) != nil {
+            let hands = (request.results ?? []).filter { $0.confidence > mouse.observationMinConfidence }
+            let candidates: [HandLock.Candidate] = hands.map { o in
+                let side = o.chirality == .right ? 1 : (o.chirality == .left ? -1 : 0)
+                let w = try? o.recognizedPoint(.wrist), m = try? o.recognizedPoint(.middleMCP)
+                let both = (w.map { $0.confidence > 0.15 } ?? false) && (m.map { $0.confidence > 0.15 } ?? false)
+                let c: CGPoint? = both ? CGPoint(x: ((w?.location.x ?? 0) + (m?.location.x ?? 0)) / 2,
+                                                 y: ((w?.location.y ?? 0) + (m?.location.y ?? 0)) / 2) : nil
+                return HandLock.Candidate(chirality: side, palmY: c?.y, palm: c)
+            }
+            handLock.primary = settings.mainHand
+            if let pick = handLock.choose(candidates, at: time, busy: air?.busy ?? false),
+               let raw = try? hands[pick].recognizedPoints(.all) {
+                var pts: [HandJoint: CGPoint] = [:]
+                for (name, joint) in Self.jointMap {
+                    if let p = raw[name], p.confidence > mouse.jointMinConfidence { pts[joint] = p.location }
+                }
+                var s = HandSample(points: pts, time: time)
+                s.confidence = hands[pick].confidence
+                s.hand = handLock.controlID ?? 0
+                frame = AirHandFrame(time: time, sample: s, confidence: s.confidence)
+            }
+        }
+
+        let cursorNow = Self.systemCursor()
+        air?.step(frame, systemCursor: cursorNow) { EventPoster.post($0) }
+
+        if now - lastStatusAt >= 0.25 {
+            lastStatusAt = now
+            let st = AirStatus(running: true, activity: air?.activity ?? .noHand, fps: fps,
+                               hand: handLock.controlID == nil ? nil : handLock.locked)
+            lastStatus = st
+            onStatus(st)
+        }
+    }
+
+    /// Posição do cursor do sistema em coordenadas globais do Quartz (qualquer thread).
+    static func systemCursor() -> CGPoint? { CGEvent(source: nil)?.location }
+
+    private static let jointMap: [(VNHumanHandPoseObservation.JointName, HandJoint)] = [
+        (.wrist, .wrist),
+        (.thumbCMC, .thumbCMC), (.thumbMP, .thumbMP), (.thumbIP, .thumbIP), (.thumbTip, .thumbTip),
+        (.indexMCP, .indexMCP), (.indexPIP, .indexPIP), (.indexDIP, .indexDIP), (.indexTip, .indexTip),
+        (.middleMCP, .middleMCP), (.middlePIP, .middlePIP), (.middleDIP, .middleDIP), (.middleTip, .middleTip),
+        (.ringMCP, .ringMCP), (.ringPIP, .ringPIP), (.ringDIP, .ringDIP), (.ringTip, .ringTip),
+        (.littleMCP, .littleMCP), (.littlePIP, .littlePIP), (.littleDIP, .littleDIP), (.littleTip, .littleTip),
+    ]
+}
+
+// MARK: - Eventos do sistema (fila serial: a ordem desce → arrasta → sobe é mantida)
+
+enum EventPoster {
+    /// Marca dos eventos sintéticos do Air Gesture ("AIRG").
+    static let marker: Int64 = 0x4149_5247
+    private static let queue = DispatchQueue(label: "airgesture.events", qos: .userInteractive)
+
+    static func post(_ o: AirOutput) {
+        // Só valores Sendable atravessam: o CGEvent nasce dentro da fila.
+        queue.async {
+            let src = CGEventSource(stateID: .hidSystemState)
+            var events: [CGEvent?] = []
+            switch o {
+            case .move(let p):
+                events.append(CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: .left))
+            case .leftDragged(let p):
+                events.append(CGEvent(mouseEventSource: src, mouseType: .leftMouseDragged, mouseCursorPosition: p, mouseButton: .left))
+            case .leftDown(let p, let n), .leftUp(let p, let n):
+                let down: Bool = { if case .leftDown = o { return true }; return false }()
+                let e = CGEvent(mouseEventSource: src, mouseType: down ? .leftMouseDown : .leftMouseUp,
+                                mouseCursorPosition: p, mouseButton: .left)
+                e?.setIntegerValueField(.mouseEventClickState, value: n)
+                events.append(e)
+            case .scroll(let px):
+                events.append(CGEvent(scrollWheelEvent2Source: src, units: .pixel, wheelCount: 1, wheel1: px, wheel2: 0, wheel3: 0))
+            case .minimizeWindow:
+                for down in [true, false] {
+                    let e = CGEvent(keyboardEventSource: src, virtualKey: 46, keyDown: down)   // ⌘M
+                    e?.flags = .maskCommand
+                    events.append(e)
+                }
+            }
+            for e in events.compactMap({ $0 }) {
+                e.setIntegerValueField(.eventSourceUserData, value: marker)
+                e.post(tap: .cghidEventTap)
+            }
+        }
+    }
+}
