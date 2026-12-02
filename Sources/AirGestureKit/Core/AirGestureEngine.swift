@@ -240,6 +240,15 @@ struct AirGestureConfig: Sendable, Equatable {
     var restHold: TimeInterval = 0.12
     var restRadius: Double = 0.004
     var restReleaseSpeed: Double = 0.6
+    /// Mão que treme (02/12/2026): intenção (palmas/s, média por ciclo de tremor) abaixo disto = "parada tremendo";
+    /// o raio da trava passa a cobrir `tremorRadiusGain` × a amplitude do tremor, até `tremorRadiusMax` palma.
+    var tremorIntentSpeed: Double = 0.12
+    var tremorRadiusGain: Double = 1.3
+    var tremorRadiusMax: Double = 0.06
+    /// Raio da trava antes de medir o ruído (palma): cobre um tremor essencial forte (0,028 + harmônica).
+    var restRadiusUnknown: Double = 0.04
+    /// Janela (s) da estimativa de intenção/amplitude do tremor.
+    var tremorWindow: Double = 0.3
     // Curva balística (mesma forma do `RelativeCursorMapper`)
     var gainPxPerPalm: Double = 700
     var baseGain: Double = 1.0
@@ -357,7 +366,7 @@ struct AirGestureEngine: Sendable {
     private(set) var pathNoise: Double = 0
     private var speedSE: Double = 0
     private var slowSince: TimeInterval?
-    private var restLocked = false
+    private(set) var restLocked = false
     private var restAnchor = CGPoint.zero
     /// Desvio acumulado entre o caminho filtrado e o efetivo (só importa a diferença entre quadros: modo relativo).
     private var restOffset = CGPoint.zero
@@ -373,6 +382,14 @@ struct AirGestureEngine: Sendable {
     private var approachMaxSpeed = 0.0
     private var aimHist: [(t: Double, p: CGPoint, r: Double, locked: Bool)] = []
     private var refSum = CGPoint.zero, refN = 0, refStart: TimeInterval = 0
+    /// MÃO QUE TREME (02/12/2026, pedido dela: "mais firme mesmo com a mão tremendo"). Histórico curto do caminho
+    /// (sem filtro e filtrado) para medir a INTENÇÃO (média de um ciclo de tremor, 0,1 s, que cancela o vai-e-volta de
+    /// 8–12 Hz) e a AMPLITUDE do tremor (quanto o filtrado oscila em volta da própria média).
+    private var tremBuf: [(t: Double, raw: CGPoint, f: CGPoint)] = []
+    private(set) var intentSpeed: Double = 0
+    private(set) var tremorSpread: Double = 0
+    /// Janela de intenção ainda curta (recém-engatado): a velocidade sozinha não solta a trava, só a distância.
+    private var intentKnown = false
 
     init(config: AirGestureConfig = .camera30, layout: DisplayLayout, cursor: CGPoint) {
         self.config = config
@@ -393,6 +410,7 @@ struct AirGestureEngine: Sendable {
         // Engata travado: o portão de presença já exigiu mão estável; a trava solta sozinha quando ela andar.
         slowSince = nil; restLocked = true; restAnchor = .zero; restOffset = .zero; pathNoise = 0
         rawSmooth = nil
+        tremBuf.removeAll(keepingCapacity: true); intentSpeed = 0; tremorSpread = 0; intentKnown = false
         rawCursor = cursor
         deadbandAnchor = cursor
     }
@@ -590,7 +608,8 @@ struct AirGestureEngine: Sendable {
         let vLS = lsSpeed(t, pathRaw)
         // O filtro só "abre" com a parte da velocidade que está acima do ruído medido da própria estimativa.
         // Sem janela de velocidade ainda (recém-engatado / volta da oclusão): filtro FECHADO, não aberto pelo ruído.
-        let vOpen = vLS ?? 0
+        // Mão só tremendo (intenção medida e baixa): o filtro abre pela intenção, não pela velocidade do vai-e-volta.
+        let vOpen = intentKnown && intentSpeed < c.tremorIntentSpeed ? min(vLS ?? 0, intentSpeed) : (vLS ?? 0)
         let fdRaw = euro.filter(pathDamped, dt: dt, trust: trust, externalSpeed: vOpen)
         let v = vLS ?? 0
         handSpeed = v
@@ -602,14 +621,39 @@ struct AirGestureEngine: Sendable {
         ratioSmooth = prevRS + (ratio - prevRS) * aR
         ratioRate += ((ratioSmooth! - prevRS) / dt - ratioRate) * (1 - exp(-dt / 0.05))
 
+        // Tremor: intenção = deslocamento entre a média da metade NOVA e a da metade VELHA da janela (≥ 0,125 s = um
+        // ciclo de tremor de 8 Hz em cada metade, até 0,25 s; o vai-e-volta se cancela); amplitude = maior distância
+        // do filtrado à média da janela. Vale logo depois de parar (antes esperava 0,28 s e o cursor tremia ali).
+        tremBuf.append((t, pathRaw, fdRaw))
+        while let f0 = tremBuf.first, t - f0.t > c.tremorWindow { tremBuf.removeFirst() }
+        if let f0 = tremBuf.first, t - f0.t >= c.tremorWindow * 0.75 - 1e-9 {
+            // Inclinação de mínimos quadrados da posição crua na janela: o vai-e-volta do tremor (8–12 Hz, ou o
+            // "alias" dele a 30 fps) quase se cancela em 0,3 s; o movimento de verdade não.
+            let n = Double(tremBuf.count)
+            var mt = 0.0, mx = 0.0, my = 0.0, m = CGPoint.zero
+            for e in tremBuf { mt += e.t; mx += e.raw.x; my += e.raw.y; m.x += e.f.x; m.y += e.f.y }
+            mt /= n; mx /= n; my /= n; m = CGPoint(x: m.x / n, y: m.y / n)
+            var stt = 0.0, stx = 0.0, sty = 0.0
+            for e in tremBuf { let d = e.t - mt; stt += d * d; stx += d * (e.raw.x - mx); sty += d * (e.raw.y - my) }
+            intentSpeed = stt > 1e-12 ? hypot(stx, sty) / stt : v
+            tremorSpread = tremBuf.map { hypot($0.f.x - m.x, $0.f.y - m.y) }.max() ?? 0
+            intentKnown = true
+        } else {
+            intentSpeed = v; tremorSpread = 0; intentKnown = false
+        }
+
         // Trava de repouso (palma): mão parada = cursor parado; ao sair, só o que passou do raio anda (sem pulo).
         var fd = CGPoint(x: fdRaw.x + restOffset.x, y: fdRaw.y + restOffset.y)
         // Corte que o filtro está usando de fato (a velocidade medida, mesmo ruidosa, abre o filtro um pouco).
         let cutNow = c.minCutoff + c.beta * max(0, min(v, c.restReleaseSpeed) - c.speedFloor)
         let aMin = AdaptiveOneEuro2D.alpha(cutNow, dt)
         // Ruído ainda não medido (recém-engatado): raio generoso até haver 5 amostras.
-        let radius = pathNoise == 0 ? max(c.restRadius, 0.03) : max(c.restRadius, 4 * pathNoise * (aMin / (2 - aMin)).squareRoot())
+        var radius = pathNoise == 0 ? max(c.restRadius, c.restRadiusUnknown) : max(c.restRadius, 4 * pathNoise * (aMin / (2 - aMin)).squareRoot())
         let slowBelow = max(c.restSpeed, 3 * speedSE), fastAbove = max(c.restReleaseSpeed, 4 * speedSE)
+        // Mão tremendo mas sem intenção de andar: o raio da trava cobre a amplitude do tremor (até `tremorRadiusMax`).
+        let tremorOnly = !intentKnown || intentSpeed < c.tremorIntentSpeed
+        if tremorOnly { radius = max(radius, min(c.tremorRadiusGain * tremorSpread, c.tremorRadiusMax)) }
+        if !intentKnown { radius = max(radius, c.restRadiusUnknown) }
         if phase == .dragging {
             restLocked = false; slowSince = nil
         } else if restLocked {
@@ -620,7 +664,8 @@ struct AirGestureEngine: Sendable {
                 fd = restAnchor
             }
             let d = hypot(fd.x - restAnchor.x, fd.y - restAnchor.y)
-            if v > fastAbove || d > radius {
+            // Solta com movimento DE VERDADE: a velocidade instantânea do tremor sozinha não solta.
+            if (v > fastAbove && !tremorOnly) || d > radius {
                 restLocked = false; slowSince = nil
                 let q = d > 1e-12 ? max(0, d - radius) / d : 0
                 let eff = CGPoint(x: restAnchor.x + (fd.x - restAnchor.x) * q, y: restAnchor.y + (fd.y - restAnchor.y) * q)
@@ -629,7 +674,7 @@ struct AirGestureEngine: Sendable {
             } else {
                 fd = restAnchor
             }
-        } else if v < slowBelow {
+        } else if v < slowBelow || (intentSpeed < c.tremorIntentSpeed && tremorSpread > 0) {
             if slowSince == nil { slowSince = t }
             if t - (slowSince ?? t) >= c.restHold - 1e-9 { restLocked = true; restAnchor = fd }
         } else { slowSince = nil }

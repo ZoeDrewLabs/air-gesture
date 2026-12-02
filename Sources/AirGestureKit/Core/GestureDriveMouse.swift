@@ -164,6 +164,10 @@ struct VirtualMouseConfig: Sendable {
     /// texto), a pinça já aperta o botão — andar com a pinça seleciona, soltar parado é clique. `NOAHGestureTextPinch = NO`
     /// volta a exigir pinçar 2× e segurar.
     var textPinchSelect = true
+    /// FREIO PERTO DE BOTÃO (02/12/2026, pedido dela): perto de OK/Cancelar/Salvar, caixa de seleção, campo de texto,
+    /// botão de fechar e dentro de caixa de diálogo o cursor anda mais devagar (seleção fina). Mão rápida atravessando
+    /// a tela não freia. `NOAHGestureTargetBrake = NO` desliga.
+    var targetBrake = true
     /// Mão principal (02/12/2026, ela é destra): 1 direita (padrão), -1 esquerda, 0 nenhuma. `NOAHGestureMainHand`
     /// "direita"/"esquerda"/"nenhuma". A outra só controla com a principal fora da imagem.
     var mainHand: Int = 1
@@ -272,6 +276,7 @@ struct VirtualMouseConfig: Sendable {
         if let on = d.object(forKey: "NOAHGestureClutch") as? Bool { c.clutchEnabled = on }
         if let on = d.object(forKey: "NOAHGestureEngine") as? Bool { c.engineCursor = on }
         if let on = d.object(forKey: "NOAHGestureTextPinch") as? Bool { c.textPinchSelect = on }
+        if let on = d.object(forKey: "NOAHGestureTargetBrake") as? Bool { c.targetBrake = on }
         if let on = d.object(forKey: "NOAHGesturePauseLive") as? Bool { c.pauseDuringLiveAndCamera = on }
         switch d.string(forKey: "NOAHGestureMainHand") {
         case "esquerda": c.mainHand = -1
@@ -959,5 +964,51 @@ struct AbsolutePointerMap: Sendable, Equatable {
             x[r] = s / a[r][r]
         }
         return x
+    }
+}
+
+/// Freio do cursor perto de alvos pequenos (botão, caixa de seleção, campo, fechar) e dentro de caixa de diálogo.
+/// Puro (sem AX): o rastreador alimenta os quadros dos alvos que o AX achou e pede o fator de cada movimento.
+struct TargetBrake {
+    /// Fator dentro do alvo; na borda da margem volta a 1.
+    var inside: CGFloat = 0.45
+    /// Distância (pt) fora do alvo em que o freio começa.
+    var margin: CGFloat = 28
+    /// Fator em qualquer lugar de uma caixa de diálogo/folha.
+    var dialog: CGFloat = 0.8
+    /// Velocidade do cursor (pt/s) em que o freio começa a sumir e some de todo: atravessar a tela não freia.
+    var reliefFrom: CGFloat = 700
+    var reliefTo: CGFloat = 1800
+    /// Quanto tempo um alvo achado continua valendo (s).
+    var keep: TimeInterval = 1.5
+
+    private(set) var targets: [(frame: CGRect, at: TimeInterval)] = []
+    private(set) var dialogAt: TimeInterval = -.infinity
+
+    mutating func reset() { targets.removeAll(); dialogAt = -.infinity }
+
+    mutating func found(frame: CGRect?, inDialog: Bool, at t: TimeInterval) {
+        if inDialog { dialogAt = t }
+        guard let f = frame, f.width > 2, f.height > 2 else { return }
+        targets.removeAll { abs($0.frame.minX - f.minX) < 1 && abs($0.frame.minY - f.minY) < 1 && abs($0.frame.width - f.width) < 1 }
+        targets.append((f, t))
+        if targets.count > 8 { targets.removeFirst(targets.count - 8) }
+    }
+
+    /// Fator (0–1] para o movimento deste quadro, com o cursor em `p` andando a `speed` pt/s.
+    mutating func factor(at p: CGPoint, speed: CGFloat, t: TimeInterval) -> CGFloat {
+        targets.removeAll { t - $0.at > keep }
+        var f: CGFloat = 1
+        for tg in targets {
+            let dx = max(tg.frame.minX - p.x, 0, p.x - tg.frame.maxX)
+            let dy = max(tg.frame.minY - p.y, 0, p.y - tg.frame.maxY)
+            let d = hypot(dx, dy)
+            if d < margin { f = min(f, inside + (1 - inside) * d / margin) }
+        }
+        if t - dialogAt < 0.6 { f = min(f, dialog) }
+        guard f < 1 else { return 1 }
+        let x = min(max((speed - reliefFrom) / max(reliefTo - reliefFrom, 1), 0), 1)
+        let relief = x * x * (3 - 2 * x)
+        return f + (1 - f) * relief
     }
 }

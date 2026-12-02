@@ -1,8 +1,8 @@
+@testable import AirGestureKit
 import XCTest
 import Foundation
 import CoreGraphics
 import Synchronization
-@testable import AirGestureKit
 
 /// Testes pontuais do núcleo (determinísticos, sem ruído salvo onde dito). Nenhum evento sai para o sistema.
 final class AirGestureEngineUnitTests: XCTestCase {

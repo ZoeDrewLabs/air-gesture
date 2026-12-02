@@ -89,4 +89,52 @@ final class AirGestureSessionTests: XCTestCase {
         Self.feed(&s, from: t, dur: 0.1, cursor: { _ in far }) { _ in Self.hand() }
         XCTAssertEqual(s.engine.cursor, far, "o mouse físico levou o cursor: o Air Gesture continua dali")
     }
+
+    // MARK: Freio perto de alvos (B114 do N.O.A.H.)
+
+    func testTargetBrakeModel() {
+        var b = TargetBrake()
+        let ok = CGRect(x: 500, y: 400, width: 80, height: 24)
+        XCTAssertEqual(b.factor(at: CGPoint(x: 540, y: 412), speed: 100, t: 0), 1, "sem alvo achado, não freia")
+        b.found(frame: ok, inDialog: false, at: 0)
+        let inside = b.factor(at: CGPoint(x: 540, y: 412), speed: 100, t: 0.1)
+        let edge = b.factor(at: CGPoint(x: 600, y: 412), speed: 100, t: 0.1)
+        XCTAssertEqual(inside, b.inside, accuracy: 0.001, "em cima do botão")
+        XCTAssertTrue(edge > inside && edge < 1, "chegando perto já freia um pouco: \(edge)")
+        XCTAssertEqual(b.factor(at: CGPoint(x: 700, y: 412), speed: 100, t: 0.1), 1, "longe, velocidade normal")
+        XCTAssertEqual(b.factor(at: CGPoint(x: 540, y: 412), speed: 2500, t: 0.1), 1, "mão rápida atravessando não freia")
+        XCTAssertEqual(b.factor(at: CGPoint(x: 540, y: 412), speed: 100, t: 3), 1, "alvo velho esquecido")
+        b.found(frame: nil, inDialog: true, at: 5)
+        XCTAssertEqual(b.factor(at: CGPoint(x: 10, y: 10), speed: 100, t: 5.1), b.dialog, accuracy: 0.001, "caixa de diálogo")
+        XCTAssertEqual(b.factor(at: CGPoint(x: 10, y: 10), speed: 100, t: 6), 1, "saiu da caixa de diálogo")
+        var w = TargetBrake()
+        for p in [CGPoint(x: 20, y: 12), CGPoint(x: 40, y: 12), CGPoint(x: 60, y: 12)] {
+            w.found(frame: CGRect(x: p.x - 7, y: p.y - 7, width: 14, height: 14), inDialog: false, at: 0)
+        }
+        XCTAssertEqual(w.targets.count, 3)
+        XCTAssertLessThan(w.factor(at: CGPoint(x: 40, y: 12), speed: 100, t: 0), 0.5, "botões da janela")
+        XCTAssertTrue(VirtualMouseConfig().targetBrake, "ligado por padrão")
+    }
+
+    /// O mesmo movimento lento da mão anda menos em cima de um botão; o núcleo segue o ponto freado (sem pulo depois).
+    func testSessionBrakesOverButton() {
+        func travel(brakeOn: Bool) -> (CGFloat, [AirOutput]) {
+            var (s, t) = Self.engaged()
+            s.brakeEnabled = brakeOn
+            let c = s.engine.cursor
+            s.brake.found(frame: CGRect(x: c.x - 200, y: c.y - 40, width: 400, height: 80), inDialog: false, at: t)
+            let start = s.engine.cursor
+            let r = Self.feed(&s, from: t, dur: 0.5) { u in Self.hand(wristX: 0.5 - 0.02 * min((u - t) / 0.4, 1)) }
+            return (s.engine.cursor.x - start.x, r.out)
+        }
+        let (free, _) = travel(brakeOn: false)
+        let (slow, out) = travel(brakeOn: true)
+        XCTAssertGreaterThan(free, 5, "sem freio o cursor anda: \(free)")
+        XCTAssertLessThan(slow, free * 0.6, "com freio anda menos: \(slow) × \(free)")
+        XCTAssertGreaterThan(slow, 0, "freado, mas não parado")
+        // Os pontos postados são os do núcleo (sem pulo entre o freado e o do núcleo).
+        if case .move(let last)? = out.last(where: { if case .move = $0 { return true }; return false }) {
+            XCTAssertEqual(last.x - (CGFloat(720)), slow, accuracy: 1.5)
+        }
+    }
 }

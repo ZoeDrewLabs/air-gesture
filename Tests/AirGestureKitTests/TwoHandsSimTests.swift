@@ -1,8 +1,8 @@
+@testable import AirGestureKit
 import XCTest
 import Foundation
 import CoreGraphics
 import Synchronization
-@testable import AirGestureKit
 
 // DUAS MÃOS na frente da câmera (02/12/2026, pedido dela: "sou destra, a principal é a direita; quando ela não estiver
 // em vista, pode usar a esquerda — mas tem que fazer a diferença"). Pipeline igual ao do app: Vision devolve até 2 mãos

@@ -14,6 +14,8 @@ public struct AirSettings: Sendable, Equatable {
     public var mainHand: Int = 1
     public var scrollEnabled = true
     public var minimizeEnabled = true
+    /// Cursor mais devagar perto de botões, campos, abas, botões da janela e dentro de caixas de diálogo.
+    public var targetBrake = true
     public init() {}
 }
 
@@ -38,6 +40,7 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
     }()
     private let mouse = VirtualMouseConfig()
     private var handLock = HandLock()
+    private let probe = TargetProbe()
     private var air: AirGestureSession?
     private var settings = AirSettings()
     private var lastEmittedTime: TimeInterval = -.infinity
@@ -61,6 +64,8 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
             settings = s
             air?.scrollEnabled = s.scrollEnabled
             air?.minimizeEnabled = s.minimizeEnabled
+            air?.brakeEnabled = s.targetBrake
+            if !s.targetBrake { air?.brake.reset() }
         }
     }
 
@@ -184,6 +189,7 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
                                           doubleClickInterval: doubleClickInterval)
                 a.scrollEnabled = settings.scrollEnabled
                 a.minimizeEnabled = settings.minimizeEnabled
+                a.brakeEnabled = settings.targetBrake
                 air = a
             } else {
                 air?.engine.layout = .active()   // monitor ligado/desligado no meio do uso
@@ -218,6 +224,18 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
 
         let cursorNow = Self.systemCursor()
         air?.step(frame, systemCursor: cursorNow) { EventPoster.post($0) }
+
+        // Freio perto de alvo: o que há debaixo (e um pouco à frente) do cursor, lido pela Acessibilidade.
+        if settings.targetBrake, let a = air, a.engine.engaged, frame.sample != nil {
+            probe.maybeProbe(cursor: a.engine.cursor, velocity: a.cursorVelocity, at: time, replyQueue: frameQueue) { [weak self] hit in
+                guard let self else { return }
+                let now = ProcessInfo.processInfo.systemUptime
+                self.air?.brake.found(frame: hit.frame, inDialog: hit.inDialog, at: now)
+                for b in hit.windowButtons {
+                    self.air?.brake.found(frame: CGRect(x: b.x - 7, y: b.y - 7, width: 14, height: 14), inDialog: false, at: now)
+                }
+            }
+        }
 
         if now - lastStatusAt >= 0.25 {
             lastStatusAt = now

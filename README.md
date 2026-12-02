@@ -33,7 +33,7 @@ Sente a uns 40–80 cm da câmera, com a mão na frente do peito (abaixo do rost
 
 | Gesto | O que faz |
 |---|---|
-| Apontar com o indicador e mover a mão | move o cursor (mão parada = cursor parado) |
+| Apontar com o indicador e mover a mão | move o cursor (mão parada = cursor parado; a mão que treme não faz o cursor tremer) |
 | Pinça (encostar polegar e indicador) e soltar | clique |
 | Duas pinças rápidas no mesmo lugar | clique duplo |
 | Pinça, mover com os dedos juntos, abrir | arrastar / selecionar |
@@ -44,7 +44,12 @@ Sente a uns 40–80 cm da câmera, com a mão na frente do peito (abaixo do rost
 **Mão principal:** a direita, por padrão. A outra mão só assume quando a principal some da imagem por 1 segundo, e
 a principal retoma quando volta. Dá para trocar em *menu › Mão principal* (direita, esquerda ou qualquer uma).
 
-**Menu da mão:** Ligar/Desligar, mão principal, rolagem com 2 dedos, “agarrar e jogar”, permissões e ajuda.
+**Freio perto de alvos:** perto de botões (OK, Cancelar, Salvar), caixas de seleção, campos de texto, abas, itens de
+menu, links e dos 3 botões da janela, o cursor anda mais devagar (45% em cima do alvo, volta ao normal a 28 pt dele;
+80% dentro de caixas de diálogo). Mão rápida atravessando a tela não é freada. Liga/desliga no menu.
+
+**Menu da mão:** Ligar/Desligar, mão principal, rolagem com 2 dedos, “agarrar e jogar”, freio perto de botões,
+permissões e ajuda.
 
 ## Compilar
 
@@ -74,7 +79,8 @@ câmera (AVCaptureSession, até 60 qps)
   → Vision (VNDetectHumanHandPoseRequest, até 2 mãos)
   → HandLock (escolhe a mão que controla)
   → AirGestureSession
-       ├─ AirGestureEngine  (cursor: filtro One Euro adaptativo, trava de repouso, pinça = clique/arrasto, punho)
+       ├─ AirGestureEngine  (cursor: filtro One Euro adaptativo, filtro de tremor, trava de repouso, pinça, punho)
+       ├─ TargetBrake (freio perto de alvos; o que há debaixo do cursor vem da Acessibilidade)
        ├─ TiltScrollController (rolagem pela direção dos 2 dedos)
        └─ ClickCounter (clique duplo/triplo nativo)
   → CGEvent numa fila serial (a ordem desce → arrasta → sobe é mantida)

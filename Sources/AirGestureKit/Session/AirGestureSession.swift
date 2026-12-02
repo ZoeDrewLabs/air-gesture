@@ -36,6 +36,11 @@ struct AirGestureSession: Sendable {
     var clicks: ClickCounter
     var scrollEnabled = true
     var minimizeEnabled = true
+    /// Freio perto de botões, campos, abas, itens de menu, botões da janela e dentro de caixas de diálogo.
+    var brake = TargetBrake()
+    var brakeEnabled = true
+    /// Velocidade do cursor no último quadro (pt/s): o app usa para olhar um pouco À FRENTE do cursor.
+    private(set) var cursorVelocity = CGVector.zero
 
     private(set) var activity: AirActivity = .noHand
     private var lastTime: TimeInterval?
@@ -93,22 +98,39 @@ struct AirGestureSession: Sendable {
         // Núcleo: cursor, pinça, arrasto, punho (embreagem), gesto composto.
         let isScrolling = parked != nil
         var events: [CursorEvent] = []
+        let before = engine.cursor
         engine.step(f) { events.append($0) }
+        // Freio perto de alvo: só o deslocamento de cada movimento encolhe (sem pulo); o núcleo segue o ponto freado.
+        var out = before
+        var braked = false
+        func brakeMove(_ p: CGPoint) -> CGPoint {
+            let d = CGVector(dx: p.x - out.x, dy: p.y - out.y)
+            guard brakeEnabled else { out = p; return p }
+            let k = brake.factor(at: out, speed: hypot(d.dx, d.dy) / CGFloat(dt), t: t)
+            if k < 1 { braked = true }
+            out = engine.layout.clamp(CGPoint(x: out.x + d.dx * k, y: out.y + d.dy * k))
+            return out
+        }
         for e in events {
             switch e {
             case .move(let p):
-                if !isScrolling { emit(.move(p)); recentPosts.append((t, p)) }
+                if !isScrolling { let q = brakeMove(p); emit(.move(q)); recentPosts.append((t, q)) }
             case .leftDragged(let p):
-                emit(.leftDragged(p)); recentPosts.append((t, p))
+                let q = brakeMove(p)
+                emit(.leftDragged(q)); recentPosts.append((t, q))
             case .leftDown(let p):
+                out = p
                 downClicks = clicks.next(at: p, time: t)
                 emit(.leftDown(p, clicks: downClicks)); recentPosts.append((t, p))
             case .leftUp(let p):
+                out = p
                 emit(.leftUp(p, clicks: downClicks)); recentPosts.append((t, p))
             case .compound(let id):
                 if id == CompoundGestureDefinition.minimizeToDock.id, minimizeEnabled { emit(.minimizeWindow) }
             }
         }
+        if braked, parked == nil { engine.follow(out) }
+        cursorVelocity = isScrolling ? .zero : CGVector(dx: (out.x - before.x) / dt, dy: (out.y - before.y) / dt)
         if let p = parked {
             if let px = scrollPx, engine.phase == .idle {
                 // O núcleo continua medindo a mão (filtro e trava sem pulo), mas o cursor fica onde estava.

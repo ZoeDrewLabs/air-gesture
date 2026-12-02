@@ -1,8 +1,8 @@
+@testable import AirGestureKit
 import XCTest
 import Foundation
 import CoreGraphics
 import Synchronization
-@testable import AirGestureKit
 
 /// 50 mil sessões simuladas (150–400 quadros cada) contra o núcleo headless. Nenhum evento sai para o sistema: os
 /// eventos ficam na memória do simulador. `AIRGESTURES_SCALE=0.1` roda 10% (ajuste rápido); `AIRGESTURES_CONFIG=120`
@@ -38,7 +38,8 @@ final class AirGesturesStressTests: XCTestCase {
         var all = Metrics()
         var rows: [(Profile, Metrics)] = []
         let t0 = Date()
-        for p in Profile.allCases {
+        let only = ProcessInfo.processInfo.environment["AIRGESTURES_PROFILE"].flatMap { Int($0) }
+        for p in Profile.allCases where only == nil || only == p.rawValue {
             let n = max(50, Int(Double(p.sessions) * scale))
             let m = Self.run(profile: p, sessions: n, config: cfg)
             rows.append((p, m))
@@ -64,6 +65,8 @@ final class AirGesturesStressTests: XCTestCase {
         }
         for (p, m) in rows { report += line(p.title, m) + "\n" }
         report += line("TOTAL", all) + "\n"
+        report += String(format: "MÃO QUE TREME (tremor essencial): tremor parado %.3f px RMS, p90 sessão %.2f px, p99 sessão %.2f px (%d medidas)\n",
+                         all.shakyRMS, Metrics.pct(all.shakySession, 0.90), Metrics.pct(all.shakySession, 0.99), all.shakySession.count)
         report += "fps vistos: \(all.fpsSeen.sorted())\n"
         for (_, m) in rows { report += m.notes.prefix(40).joined(separator: " · ") + "\n" }
         print(report)

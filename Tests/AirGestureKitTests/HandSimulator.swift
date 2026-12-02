@@ -146,6 +146,9 @@ struct Metrics: Sendable {
     var steps = 0, stepNs: UInt64 = 0, maxStepNs: UInt64 = 0, stepsOver3ms = 0
     var jitterSession: [Double] = []
     var jitterSumSq = 0.0, jitterN = 0
+    /// Só os usuários com TREMOR ESSENCIAL (0,010–0,030 palma, 8–12 Hz): "mão que treme" (pedido dela, 02/12/2026).
+    var shakySumSq = 0.0, shakyN = 0, shakySession: [Double] = []
+    var shakyRMS: Double { shakyN > 0 ? (shakySumSq / Double(shakyN)).squareRoot() : 0 }
     var clicksIntended = 0, clicksRegistered = 0, clickDrift: [Double] = [], clickTargets = 0, clickHits = 0
     var clicksBecameDrag = 0
     var phantomDowns = 0, phantomSessions = 0, negativeSessions = 0
@@ -162,6 +165,7 @@ struct Metrics: Sendable {
         truncated += o.truncated; stale += o.stale
         steps += o.steps; stepNs += o.stepNs; maxStepNs = max(maxStepNs, o.maxStepNs); stepsOver3ms += o.stepsOver3ms
         jitterSession += o.jitterSession; jitterSumSq += o.jitterSumSq; jitterN += o.jitterN
+        shakySumSq += o.shakySumSq; shakyN += o.shakyN; shakySession += o.shakySession
         clicksIntended += o.clicksIntended; clicksRegistered += o.clicksRegistered; clickDrift += o.clickDrift
         clickTargets += o.clickTargets; clickHits += o.clickHits; clicksBecameDrag += o.clicksBecameDrag
         phantomDowns += o.phantomDowns; phantomSessions += o.phantomSessions; negativeSessions += o.negativeSessions
@@ -353,10 +357,10 @@ final class SimSession {
         for e in events { record(e) }
         if let tr = trace {
             let r = sample.flatMap { s -> Double? in guard let a = s.p(.thumbTip), let b = s.p(.indexTip), let pl = s.palmSize else { return nil }; return Double(hypot(a.x - b.x, a.y - b.y) / pl) }
-            tr(String(format: "t=%.3f fps=%3.0f conf=%.2f ratio=%.2f phase=%@ eng=%d cur=(%.1f,%.1f) hv=(%.2f,%.2f) spd=%.2f stage=%d hand=%@ open=%.2f %@",
+            tr(String(format: "t=%.3f fps=%3.0f conf=%.2f ratio=%.2f phase=%@ eng=%d cur=(%.1f,%.1f) hv=(%.2f,%.2f) spd=%.2f stage=%d hand=%@ open=%.2f lk=%d int=%.2f spr=%.4f nz=%.4f %@",
                       t, fps, Double(f.confidence), r ?? -1, "\(engine.phase)", engine.engaged ? 1 : 0, engine.cursor.x, engine.cursor.y,
                       handVel.dx, handVel.dy, engine.handSpeed, engine.compound.live.stage, engine.compound.live.hand.rawValue,
-                      Double(engine.compound.live.openness), events.map { "\($0)" }.joined(separator: " ")))
+                      Double(engine.compound.live.openness), engine.restLocked ? 1 : 0, engine.intentSpeed, engine.tremorSpread, engine.pathNoise, events.map { "\($0)" }.joined(separator: " ")))
         }
         history.append((t, engine.cursor))
         if history.count > 128 { history.removeFirst(history.count - 96) }
@@ -473,6 +477,9 @@ final class SimSession {
             let ss = pts.map { ($0.x - mx) * ($0.x - mx) + ($0.y - my) * ($0.y - my) }.reduce(0, +)
             m.jitterSumSq += ss; m.jitterN += pts.count
             m.jitterSession.append((ss / Double(pts.count)).squareRoot())
+            if user.tremorAmp >= 0.010 {
+                m.shakySumSq += ss; m.shakyN += pts.count; m.shakySession.append((ss / Double(pts.count)).squareRoot())
+            }
             if (ss / Double(pts.count)).squareRoot() > 2 { m.notes.append(String(format: "tremor %.1f %@", (ss / Double(pts.count)).squareRoot(), seedLabel)) }
         }
         return ok

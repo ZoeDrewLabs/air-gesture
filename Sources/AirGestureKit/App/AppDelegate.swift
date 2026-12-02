@@ -32,6 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         s.mainHand = defaults.object(forKey: "mainHand") as? Int ?? 1
         s.scrollEnabled = defaults.object(forKey: "scrollEnabled") as? Bool ?? true
         s.minimizeEnabled = defaults.object(forKey: "minimizeEnabled") as? Bool ?? true
+        s.targetBrake = defaults.object(forKey: "targetBrake") as? Bool ?? true
         return s
     }
 
@@ -191,6 +192,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let minimize = entry("Agarrar e jogar minimiza a janela", #selector(toggleMinimize))
         minimize.state = settings.minimizeEnabled ? .on : .off
         menu.addItem(minimize)
+        let brake = entry("Frear perto de botões e caixas de diálogo", #selector(toggleBrake))
+        brake.state = settings.targetBrake ? .on : .off
+        menu.addItem(brake)
 
         menu.addItem(.separator())
         menu.addItem(entry("Como usar…", #selector(showHelp)))
@@ -220,6 +224,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func toggleMinimize() {
         defaults.set(!settings.minimizeEnabled, forKey: "minimizeEnabled")
+        camera.apply(settings)
+    }
+
+    @objc private func toggleBrake() {
+        defaults.set(!settings.targetBrake, forKey: "targetBrake")
         camera.apply(settings)
     }
 
@@ -319,6 +328,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Sente a uns 40–80 cm da câmera, com a mão na frente do peito (abaixo do rosto).
 
         • Mover o cursor: aponte com o indicador e mova a mão. Mão parada = cursor parado.
+          Perto de botões, campos e caixas de diálogo o cursor anda mais devagar (mira mais fácil).
         • Clicar: encoste o polegar no indicador (pinça) e solte.
         • Clique duplo: duas pinças rápidas no mesmo lugar.
         • Arrastar / selecionar: pince, mova com os dedos juntos e abra para soltar.
