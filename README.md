@@ -40,6 +40,9 @@ Sente a uns 40–80 cm da câmera, com a mão na frente do peito (abaixo do rost
 | Indicador + médio esticados, apontando para cima / para baixo | rola a página para cima / para baixo (voltar ao meio para) |
 | Punho fechado | “embreagem”: o cursor fica parado enquanto você reposiciona a mão |
 | Mão aberta → punho → empurrão rápido para a direita | minimiza a janela da frente (⌘M) |
+| Mão aberta → fecha rápido → tira da câmera | também minimiza (⌘M) — gesto rápido, não precisa segurar |
+| Palma aberta parada (~1 s) | Mostrar Mesa (F3) |
+| Polegar + indicador nas DUAS mãos, afastar / juntar | zoom + / zoom − (⌘= / ⌘−), contínuo; para ao fechar a mão |
 
 **Mão principal:** a direita, por padrão. A outra mão só assume quando a principal some da imagem por 1 segundo, e
 a principal retoma quando volta. Dá para trocar em *menu › Mão principal* (direita, esquerda ou qualquer uma).
@@ -47,6 +50,12 @@ a principal retoma quando volta. Dá para trocar em *menu › Mão principal* (d
 **Freio perto de alvos:** perto de botões (OK, Cancelar, Salvar), caixas de seleção, campos de texto, abas, itens de
 menu, links e dos 3 botões da janela, o cursor anda mais devagar (45% em cima do alvo, volta ao normal a 28 pt dele;
 80% dentro de caixas de diálogo). Mão rápida atravessando a tela não é freada. Liga/desliga no menu.
+
+**Aprende com você (machine learning):** cada dedo e a “intenção de gesto” saem de modelos treinados com 100 mil
+mãos simuladas de pessoas diferentes (digitando, bebendo, segurando xícara ou celular, com isqueiro, fumando, mexendo
+no cabelo). Mão ocupada com essas coisas não mexe o cursor. Cada gesto que dá certo ensina o modelo, e de tempos em
+tempos o Mac retreina sozinho com o simulador + os seus exemplos, aceitando só o que não piora. Os zooms também se
+ajustam à velocidade das suas mãos. Tudo fica no seu Mac (`~/Library/Application Support/AirGesture/aprendizado.json`).
 
 **Menu da mão:** Ligar/Desligar, mão principal, rolagem com 2 dedos, “agarrar e jogar”, freio perto de botões,
 permissões e ajuda.

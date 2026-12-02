@@ -27,8 +27,14 @@ struct HandSample: Sendable {
     /// Qual mão é (02/12/2026): identidade da mão no controle pelo `HandLock` (0 = desconhecida). Mudou = outra mão
     /// assumiu: quem mede deslocamento recomeça a medida (sem pulo do cursor de uma mão para a outra).
     var hand: Int = 0
+    /// Juntas da OUTRA mão (a de apoio), quando o Vision viu duas (02/12/2026: mão de apoio modificadora,
+    /// `SupportHandModifiers`). nil = só uma mão no quadro.
+    var support: [HandJoint: CGPoint]?
 
     func p(_ j: HandJoint) -> CGPoint? { points[j] }
+
+    /// A mão de apoio como amostra própria (mesmo tempo), para classificar a pose dela.
+    var supportSample: HandSample? { support.map { HandSample(points: $0, time: time) } }
 
     static func distance(_ a: CGPoint, _ b: CGPoint) -> CGFloat { hypot(a.x - b.x, a.y - b.y) }
 
@@ -49,6 +55,13 @@ struct HandSample: Sendable {
         return CGPoint(x: pts.map(\.x).reduce(0, +) / CGFloat(pts.count),
                        y: pts.map(\.y).reduce(0, +) / CGFloat(pts.count))
     }
+
+    /// 11 NÓS (pedido dela, 02/12/2026 à noite): um nó principal na PALMA + a falange do meio e a ponta de cada dedo.
+    /// O nó da palma é o centro da palma (`palmCenter`); a régua (`palmSize`) continua vindo da palma.
+    var palmNode: CGPoint? { palmCenter }
+
+    /// Base do indicador para a direção/avanço do dedo: o nó da palma (11 nós) ou a base do indicador (modo antigo).
+    var indexBase: CGPoint? { HandGestureClassifier.simpleNodes ? (palmNode ?? p(.indexMCP)) : p(.indexMCP) }
 
     /// Distância entre duas juntas dividida pela palma (nil se faltar ponto).
     func normDistance(_ a: HandJoint, _ b: HandJoint) -> CGFloat? {
@@ -86,7 +99,41 @@ enum HandGestureClassifier {
     static let pinchOn: CGFloat = 0.26
     static let pinchOff: CGFloat = 0.38
 
+    /// 11 nós (padrão desde 02/12/2026 à noite): dedo esticado = ponta mais longe do nó da palma que a falange do meio
+    /// por `nodeExtendRatio`; polegar pela distância da ponta ao nó da palma. `NOAHGestureSimpleNodes = NO` volta aos 21.
+    static let simpleNodes: Bool = UserDefaults.standard.object(forKey: "NOAHGestureSimpleNodes") as? Bool ?? true
+    static let nodeExtendRatio: CGFloat = 1.25
+    /// Polegar afastado: ponta a mais que isto do nó da palma (em palmas); recolhido: a menos que `nodeThumbTuckedMax`.
+    /// Log dela (02/12, rodada 6): o nó da palma fica perto da base do polegar — polegar→palma ≈ 0,8–0,95 × polegar→base
+    /// do indicador. Os limites antigos (0,62 aberto / 0,50 recolhido) viram 0,55 / 0,42 (1,1 / 0,75 liam a mão aberta
+    /// como 4 dedos).
+    static let nodeThumbOutMin: CGFloat = 0.55
+    static let nodeThumbTuckedMax: CGFloat = 0.42
+    /// Polegar pelo nó da palma: DESLIGADO até calibrar com o log dela (`polegar-palma=`); até lá o polegar usa a
+    /// medida antiga (ponta → base do indicador), já conferida. Chave `NOAHGestureNodeThumb`.
+    static let nodeThumb: Bool = UserDefaults.standard.object(forKey: "NOAHGestureNodeThumb") as? Bool ?? false
+
     static func fingers(_ s: HandSample) -> FingerStates? {
+        if simpleNodes { return nodeFingers(s) }
+        return jointFingers(s)
+    }
+
+    /// Leitura pelos 11 nós.
+    /// Leitura pelos 11 nós com o MODELO APRENDIDO (`NodeFingerModel`: base das simulações + ajuste do dia a dia dela).
+    static func nodeFingers(_ s: HandSample) -> FingerStates? {
+        func ext(_ f: Finger) -> Bool? { NodeFingerModel.prob(s, f).map { $0 >= 0.5 } }
+        guard let i = ext(.index), let m = ext(.middle), let r = ext(.ring), let l = ext(.little) else { return nil }
+        var f = FingerStates(thumb: false, index: i, middle: m, ring: r, little: l)
+        f.thumb = thumbExtended(s) ?? false
+        return f
+    }
+
+    /// Polegar pelo modelo: aberto acima de 0,6, recolhido abaixo de 0,4 (no meio = nem um nem outro, como antes).
+    static let modelThumbOut = 0.6
+    static let modelThumbTucked = 0.4
+
+    /// Leitura antiga pelos 21 pontos (punho + base + juntas + ponta).
+    static func jointFingers(_ s: HandSample) -> FingerStates? {
         guard let wrist = s.p(.wrist), s.palmSize != nil else { return nil }
         func ext(_ tip: HandJoint, _ pip: HandJoint, _ mcp: HandJoint) -> Bool? {
             guard let t = s.p(tip), let p = s.p(pip), let m = s.p(mcp) else { return nil }
@@ -106,6 +153,11 @@ enum HandGestureClassifier {
 
     /// Polegar afastado da palma (ponta longe da base do indicador e mais longe do punho que o IP).
     static func thumbExtended(_ s: HandSample) -> Bool? {
+        if simpleNodes { return NodeFingerModel.prob(s, .thumb).map { $0 > modelThumbOut } }
+        if nodeThumb {
+            guard let palm = s.palmNode, let size = s.palmSize, let tip = s.p(.thumbTip), let ip = s.p(.thumbIP) else { return nil }
+            return HandSample.distance(tip, palm) / size > nodeThumbOutMin && HandSample.distance(tip, palm) > HandSample.distance(ip, palm)
+        }
         guard let toIndex = s.normDistance(.thumbTip, .indexMCP),
               let tip = s.p(.thumbTip), let ip = s.p(.thumbIP), let w = s.p(.wrist) else { return nil }
         return toIndex > thumbOutMin && HandSample.distance(tip, w) > HandSample.distance(ip, w)
@@ -113,6 +165,11 @@ enum HandGestureClassifier {
 
     /// Polegar recolhido junto à lateral da palma (o que separa 4 dedos de 5).
     static func thumbTucked(_ s: HandSample) -> Bool? {
+        if simpleNodes { return NodeFingerModel.prob(s, .thumb).map { $0 < modelThumbTucked } }
+        if nodeThumb {
+            guard let palm = s.palmNode, let size = s.palmSize, let tip = s.p(.thumbTip) else { return nil }
+            return HandSample.distance(tip, palm) / size < nodeThumbTuckedMax
+        }
         guard let a = s.normDistance(.thumbTip, .indexMCP),
               let b = s.normDistance(.thumbTip, .middleMCP) else { return nil }
         return min(a, b) < thumbTuckedMax
@@ -701,5 +758,21 @@ struct HandEngagement: Sendable {
         if c.y < minPalmY { engaged = false; return false }
         engaged = engaged ? up >= stayUpright : up >= enterUpright
         return engaged
+    }
+}
+
+/// Forma normalizada (0…1 → 0…1) da curva balística, com a rampa do meio suavizada (02/12/2026).
+/// `softness` mistura a potência `x^e` com a rampa em S `3x² − 2x³`: a parte lenta continua quase plana (mira fina) e
+/// a chegada no máximo deixa de ser um degrau. Pura e determinística: usada pelo mapeador, pelo núcleo e pelo inspetor.
+enum BallisticCurve {
+    /// 0,5 → 0 (02/12/2026): na simulação do dia a dia a rampa do meio não ajudou (25,4% → 24,8–24,9% certas). O
+    /// parâmetro e a chave `NOAHGestureAccelSoftness` continuam (slider "Rampa do meio" no inspetor).
+    static let defaultSoftness: Double = 0
+    static func shape(_ x: Double, exponent: Double, softness: Double) -> Double {
+        let x = min(1, max(0, x))
+        let k = min(1, max(0, softness))
+        let power = pow(x, max(exponent, 0.1))
+        let s = x * x * (3 - 2 * x)
+        return (1 - k) * power + k * s
     }
 }

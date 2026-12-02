@@ -18,6 +18,10 @@ public enum AirOutput: Sendable, Equatable {
     case scroll(Int32)
     /// "Agarrar e jogar para o Dock" (mão aberta → punho → empurrão para a direita): minimiza a janela da frente.
     case minimizeWindow
+    /// Palma aberta parada = F3 (Mostrar Mesa).
+    case showDesktop
+    /// Zoom com as duas mãos: true = ⌘= (zoom +), false = ⌘− (zoom −).
+    case zoom(Bool)
 }
 
 /// Estado para o menu (o que a mão está fazendo agora).
@@ -28,6 +32,7 @@ public enum AirActivity: String, Sendable, Equatable {
     case pinching = "Pinça (clique)"
     case dragging = "Arrastando"
     case scrolling = "Rolando"
+    case zooming = "Zoom com as duas mãos"
 }
 
 struct AirGestureSession: Sendable {
@@ -41,6 +46,21 @@ struct AirGestureSession: Sendable {
     var brakeEnabled = true
     /// Velocidade do cursor no último quadro (pt/s): o app usa para olhar um pouco À FRENTE do cursor.
     private(set) var cursorVelocity = CGVector.zero
+    /// Atalhos (vindos do N.O.A.H., 02/12/2026): palma aberta parada = F3; mão aberta → fecha rápido → sai = ⌘M.
+    var shortcutsEnabled = true
+    /// Zoom com as duas mãos (polegar + indicador nas duas): afastar = zoom +, juntar = zoom −, para ao fechar a mão.
+    var zoomEnabled = true
+    /// Machine learning: cada gesto confirmado ensina o modelo dos dedos e da intenção (retreina sozinho, sem piora).
+    var learnEnabled = true
+    /// Portão de intenção: mão segurando celular, xícara, isqueiro, cigarro ou no cabelo não mexe o cursor.
+    var intentGate = true
+    private var palmShortcut = PalmHoldShortcut()
+    private var fistAway = FistAwayDetector()
+    private var twoZoom = TwoHandZoom()
+    private var zoomGen = -1
+    private var intentEMA: Double?
+    private var lastMinimizeAt: TimeInterval = -10
+    private var lastScrollLearnAt: TimeInterval = -10
 
     private(set) var activity: AirActivity = .noHand
     private var lastTime: TimeInterval?
@@ -66,6 +86,56 @@ struct AirGestureSession: Sendable {
         let dt = min(max(lastTime.map { t - $0 } ?? (1.0 / 30), 0.001), 0.1)
         lastTime = t
         recentPosts.removeAll { t - $0.t > 0.25 }
+        let raw = f.sample
+        let rawPose = raw.map { HandGestureClassifier.classify($0) }
+        var f = f
+        func learn(_ pose: HandPose, _ h: HandSample?) {
+            guard learnEnabled, let h else { return }
+            NodeLearner.shared.learn(h, labels: NodeConfirm.labels(for: pose))
+            NodeLearner.shared.learnIntent(h, isGesture: true)
+        }
+
+        // Zoom com as duas mãos (valores do machine learning: simulação + retreino com o jeito de quem usa).
+        let (zt, zg) = NodeLearner.shared.zoomTuning()
+        if zg != zoomGen { zt.apply(&twoZoom); zoomGen = zg }
+        if zoomEnabled {
+            let other = raw?.supportSample
+            let posed = raw.map { TwoHandZoom.isThumbIndex(HandGestureClassifier.fingers($0)) } == true
+                && other.map { TwoHandZoom.isThumbIndex(HandGestureClassifier.fingers($0)) } == true
+            func point(_ h: HandSample?) -> CGPoint? {
+                guard let h, let a = h.p(.thumbTip), let b = h.p(.indexTip) else { return nil }
+                return CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+            }
+            let palms = [raw?.palmSize, other?.palmSize].compactMap { $0 }
+            let closed = twoZoom.active && (rawPose == .fist || other.map { HandGestureClassifier.classify($0) == .fist } == true)
+            if let ev = twoZoom.update(posed: posed && engine.phase == .idle, closed: closed, a: point(raw), b: point(other),
+                                       palm: palms.count == 2 ? palms.reduce(0, +) / 2 : nil, at: t) {
+                emit(.zoom(ev == .zoomIn))
+                if learnEnabled, let r = raw {
+                    NodeLearner.shared.learn(r, labels: NodeConfirm.thumbIndex)
+                    if let o = other { NodeLearner.shared.learn(o, labels: NodeConfirm.thumbIndex) }
+                }
+            }
+            if twoZoom.active { activity = .zooming; cursorVelocity = .zero; return }   // cursor parado durante o zoom
+        }
+
+        // Atalhos rápidos (pela pose crua: o gesto rápido não espera o portão).
+        if shortcutsEnabled {
+            if fistAway.update(pose: rawPose, palm: raw?.palmSize, at: t), t - lastMinimizeAt > 1.5 {
+                lastMinimizeAt = t; emit(.minimizeWindow)
+            }
+            if palmShortcut.update(openPalm: rawPose == .openPalm5 && engine.phase == .idle, center: raw?.palmCenter,
+                                   palm: raw?.palmSize, at: t) {
+                emit(.showDesktop); learn(.openPalm5, raw)
+            }
+        }
+
+        // Portão de intenção: mão ocupada (celular, xícara, isqueiro, cigarro, cabelo) não controla o cursor.
+        if intentGate, let s = raw, engine.phase == .idle, let p = GestureIntentModel.prob(s) {
+            let e = intentEMA.map { 0.6 * $0 + 0.4 * p } ?? p
+            intentEMA = e
+            if e < 0.25 { f.sample = nil }
+        } else if raw == nil { intentEMA = nil }
 
         // Mouse/trackpad físico mexeu o cursor (longe de tudo o que postamos há pouco): o núcleo continua DALI.
         if let sc = systemCursor, engine.phase == .idle, parked == nil {
@@ -121,12 +191,15 @@ struct AirGestureSession: Sendable {
             case .leftDown(let p):
                 out = p
                 downClicks = clicks.next(at: p, time: t)
+                learn(.singlePointer, raw)
                 emit(.leftDown(p, clicks: downClicks)); recentPosts.append((t, p))
             case .leftUp(let p):
                 out = p
                 emit(.leftUp(p, clicks: downClicks)); recentPosts.append((t, p))
             case .compound(let id):
-                if id == CompoundGestureDefinition.minimizeToDock.id, minimizeEnabled { emit(.minimizeWindow) }
+                if id == CompoundGestureDefinition.minimizeToDock.id, minimizeEnabled, t - lastMinimizeAt > 1.5 {
+                    lastMinimizeAt = t; emit(.minimizeWindow)
+                }
             }
         }
         if braked, parked == nil { engine.follow(out) }
@@ -135,7 +208,10 @@ struct AirGestureSession: Sendable {
             if let px = scrollPx, engine.phase == .idle {
                 // O núcleo continua medindo a mão (filtro e trava sem pulo), mas o cursor fica onde estava.
                 engine.follow(p)
-                if px != 0 { emit(.scroll(px)) }
+                if px != 0 {
+                    emit(.scroll(px))
+                    if t - lastScrollLearnAt > 0.5 { lastScrollLearnAt = t; learn(.twoFingersScroll, f.sample) }
+                }
             } else {
                 engine.follow(p)
                 parked = nil

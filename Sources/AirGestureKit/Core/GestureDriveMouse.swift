@@ -11,9 +11,10 @@ import CoreGraphics
 
 /// Ponto da mão que guia o cursor.
 enum CursorAnchor: String, Sendable {
-    /// Base do indicador: não anda quando o dedo dobra para clicar/pinçar (padrão desde 02/12/2026).
+    /// Base do indicador: não anda quando o dedo dobra para clicar/pinçar (padrão de 02/12/2026 até a noite;
+    /// volta com `NOAHGestureAnchorTip = NO`).
     case indexMCP
-    /// Ponta do indicador (como era até 02/12/2026; volta com `NOAHGestureAnchorTip = YES`).
+    /// Ponta do indicador (padrão, pedido dela 02/12/2026 à noite).
     case indexTip
 }
 
@@ -30,10 +31,49 @@ struct VirtualMouseConfig: Sendable {
     /// Largura máxima do quadro entregue ao Vision (o formato da câmera NÃO muda: a saída é reduzida). Menos pixels =
     /// menos latência por quadro.
     var visionMaxWidth: Int = 960
+    /// MODO ECONOMIA / BAIXO AQUECIMENTO (02/12/2026, pedido dela; chave `NOAHGestureEconomy`, padrão desligado):
+    /// sem mão por `economyIdleAfter` s (chave `NOAHGestureEconomyIdle`, 1–30) o Vision lê só `economyIdleRate`/s e
+    /// volta na hora quando a mão aparece; imagem do Vision com no máximo 640 px. O formato da câmera (preset `.high`,
+    /// compartilhada com a live) NÃO muda. Largura normal: chave `NOAHGestureVisionWidth` (480/640/960/1280).
+    var economy = false
+    var economyIdleAfter: TimeInterval = 3
+    var economyIdleRate: Double = 8
+    var economyVisionWidth = 640
+    /// Largura que o Vision recebe de fato.
+    var effectiveVisionWidth: Int { economy ? min(visionMaxWidth, economyVisionWidth) : visionMaxWidth }
     /// Quadros por segundo da câmera (02/12/2026, pedido dela: "live tracking em 60 fps … sem delay"; antes ~30 pedidos e
     /// ~16 lidos). Standby lê a metade. Os gestos contados em quadros escalam com a taxa medida (`frameScale`).
     /// Chave `NOAHGestureCameraFPS` (15–60).
     var cameraFPS: Int = 60
+    /// Passo do meio do quadro (`CursorSubStep`, 02/12/2026): cursor a ~60 Hz sobre a câmera de 30 fps. Chave
+    /// `NOAHGestureSubStep`.
+    var subStep = true
+    /// Eixo Z virtual (`DepthGestureDetector`, 02/12/2026): pinça + frente/trás = zoom; punho + afastar = Mostrar Mesa.
+    /// Chave `NOAHGestureDepth`.
+    var depthGestures = true
+    /// Zoom por pinça + mão para a frente/trás (eixo Z). Desligado 02/12/2026: ela escolheu abrir/fechar os dedos.
+    /// Chave `NOAHGestureDepthPinchZoom`.
+    var depthPinchZoom = false
+    /// Zoom de abrir/fechar os dedos (`PinchSpreadZoom`, 02/12/2026, escolha dela). Chave `NOAHGestureSpreadZoom`.
+    var spreadZoom = true
+    /// Zoom com as duas mãos (`TwoHandZoom`, 02/12/2026, ideia dela). Chave `NOAHGestureTwoHandZoom`.
+    var twoHandZoom = true
+    /// Palma aberta parada 0,8 s = F3 / Mostrar Mesa (`PalmHoldShortcut`, 02/12/2026). Chave `NOAHGesturePalmF3`.
+    var palmShowDesktop = true
+    /// Agarrar e sair rápido = ⌘M (`FistAwayDetector`, 02/12/2026). Chave `NOAHGestureFistAway`.
+    var fistAwayFast = true
+    /// Aprendizado do dia a dia dos 11 nós (`NodeLearner`). Chave `NOAHGestureLearn`.
+    var learnDaily = true
+    /// É gesto × vida normal (`GestureIntentModel`): abaixo de `intentGateLevel` a mão é ignorada. Chave
+    /// `NOAHGestureIntentGate` (Bool) e `NOAHGestureIntentLevel` (0,05–0,6).
+    var intentGate = true
+    var intentGateLevel = 0.25
+    /// Teto do passo do cursor relativo por quadro de 1/30 s (pt; 0 = sem teto). 02/12/2026, saltos de ~970 pt no
+    /// teste ao vivo. Chave `NOAHGestureMaxStep`.
+    var maxCursorStep: CGFloat = 300
+    /// Mão de apoio modificadora (`SupportHandModifiers`, 02/12/2026): pinça = precisão, palma = ⌘, punho = trava.
+    /// Chave `NOAHGestureLeftModifiers`.
+    var supportHandModifiers = true
     /// Confiança mínima da mão inteira e de cada junta (0,15 por junta veio do 1º teste real: 0,3 perdia 38% das leituras).
     var observationMinConfidence: Float = 0.4
     var jointMinConfidence: Float = 0.15
@@ -41,7 +81,8 @@ struct VirtualMouseConfig: Sendable {
     var missedFramesTolerance = 2
 
     // Cursor
-    var anchor: CursorAnchor = .indexMCP
+    /// PONTA do indicador desde 02/12/2026 à noite (pedido dela: "a ponta do indicador que vai mover o mouse").
+    var anchor: CursorAnchor = .indexTip
     /// Pontos de tela por palma (ganho do cursor relativo). A calibração grava `NOAHGestureGain`.
     var cursorGain: CGFloat = 700
     /// Perto dos botões da janela, a pinça escolhe o botão pelo dedo (`NOAHGestureWindowButtons = NO` desliga).
@@ -106,6 +147,8 @@ struct VirtualMouseConfig: Sendable {
     var accelerationExponent: CGFloat = 1.6
     /// Palmas/s em que a curva chega no máximo.
     var accelerationSpeedRef: CGFloat = 14
+    /// Rampa do meio suave da curva (0…1, `BallisticCurve`; 02/12/2026). Chave `NOAHGestureAccelSoftness`.
+    var accelerationSoftness: CGFloat = CGFloat(BallisticCurve.defaultSoftness)
     /// Zona morta em repouso (palmas) antes do filtro: o tremor não move o cursor; o movimento lento soma até passar.
     var restDeadzone: CGFloat = 0.012
     /// Embreagem: mão FECHADA (punho) por `clutchHold` s solta o cursor da mão para reposicioná-la; ao voltar a apontar,
@@ -128,7 +171,10 @@ struct VirtualMouseConfig: Sendable {
     /// Raio (pt) em que o cursor pode tremer e ainda contar como parado.
     var dwellRadius: CGFloat = 14
     /// Quanto o cursor tem que andar (pt) depois de um clique (ou de assumir) para armar de novo.
-    var dwellRearm: CGFloat = 40
+    /// 40 → 100 (02/12/2026, teste ao vivo: 3 permanências em 6 s em cima de uma foto do Facebook).
+    var dwellRearm: CGFloat = 100
+    /// Intervalo mínimo entre dois cliques por permanência (s). 02/12/2026, mesmo teste.
+    var dwellCooldown: TimeInterval = 3
 
     // MARK: Ajuste por simulação de pessoas diferentes (02/12/2026, Tests/GestureTuneAll.swift, SIM_MODE=tune)
     /// Cursor relativo (sem mira): fator lento/rápido e aceleração do `RelativeCursorMapper`.
@@ -177,6 +223,8 @@ struct VirtualMouseConfig: Sendable {
     /// Janela do 2º aperto, contada do clique até o polegar COMEÇAR a chegar de novo (abrir e fechar os dedos duas vezes
     /// leva mais que os 0,5 s do Mac; o app manda a contagem 2 explícita, então o Mac aceita).
     var doublePinchWindow: TimeInterval = 0.8
+    /// 2ª pinça precisa ficar SEGURADA isto para virar seleção (02/12/2026: soltar rápido = clique comum).
+    var doublePinchHold: TimeInterval = 0.35
     /// Pinça fechada e o polegar já se afastando (abrindo para soltar): o cursor SEGURA parado. Sem isso, o dedo
     /// desdobrando puxava o cursor ~40 pt bem na hora de soltar: o clique virava arrasto do link (vídeo do YouTube não
     /// abria) e o fim da seleção pulava (simulação do dia a dia, 02/12/2026).
@@ -197,6 +245,17 @@ struct VirtualMouseConfig: Sendable {
     var tiltSmoothing: TimeInterval = 0
     var tiltEngage: TimeInterval = 0.18
     var tiltRelease: CGFloat = 0.44
+    /// Rolagem pelo ÂNGULO dos 2 dedos (02/12/2026, pedido dela: "2 dedos apontados para o lado … se vou para cima
+    /// sobe um pouquinho, se desço desce um pouquinho; controlo com a inclinação do dedo"; e "está indo muito rápido, não
+    /// consigo acompanhar o feed"). Inclinação = seno do ângulo com a horizontal (−1…1): dedos DE LADO = parado, sem
+    /// "meio" aprendido. Zona ±15°, devagar no começo, máximo ~1000 px/s (antes até 8000). Chave
+    /// `NOAHGestureScrollAngle` (NO = volta à inclinação em palmas). Velocidade: `NOAHGestureScrollAngleGain`.
+    var scrollAngle = true
+    var angleDead: CGFloat = 0.26
+    var angleGain: CGFloat = 1100
+    var angleExponent: CGFloat = 1.6
+    var angleMaxSpeed: CGFloat = 1000
+    var angleSmoothing: TimeInterval = 0.15
     /// Mira absoluta: régua LENTA da direção do dedo (fração por quadro) e direção seguindo o dedo no arrasto.
     var aimRulerRate: CGFloat = 0.0084
     var aimFollowsDrag = true
@@ -248,9 +307,26 @@ struct VirtualMouseConfig: Sendable {
         var c = VirtualMouseConfig()
         if let on = d.object(forKey: "NOAHGestureDwell") as? Bool { c.dwellEnabled = on }
         if let on = d.object(forKey: "NOAHGestureScrollTilt") as? Bool { c.scrollTilt = on }
+        if let on = d.object(forKey: "NOAHGestureScrollAngle") as? Bool { c.scrollAngle = on }
+        if let g = d.object(forKey: "NOAHGestureScrollAngleGain") as? Double, g >= 200, g <= 5000 { c.angleGain = CGFloat(g) }
         if let f = d.object(forKey: "NOAHGestureCameraFPS") as? Int, f >= 15, f <= 60 { c.cameraFPS = f }
+        if let on = d.object(forKey: "NOAHGestureSubStep") as? Bool { c.subStep = on }
+        if let on = d.object(forKey: "NOAHGestureDepth") as? Bool { c.depthGestures = on }
+        if let on = d.object(forKey: "NOAHGestureDepthPinchZoom") as? Bool { c.depthPinchZoom = on }
+        if let on = d.object(forKey: "NOAHGestureSpreadZoom") as? Bool { c.spreadZoom = on }
+        if let on = d.object(forKey: "NOAHGestureTwoHandZoom") as? Bool { c.twoHandZoom = on }
+        if let on = d.object(forKey: "NOAHGesturePalmF3") as? Bool { c.palmShowDesktop = on }
+        if let on = d.object(forKey: "NOAHGestureFistAway") as? Bool { c.fistAwayFast = on }
+        if let on = d.object(forKey: "NOAHGestureLearn") as? Bool { c.learnDaily = on }
+        if let on = d.object(forKey: "NOAHGestureIntentGate") as? Bool { c.intentGate = on }
+        if let v = d.object(forKey: "NOAHGestureIntentLevel") as? Double, v >= 0.05, v <= 0.6 { c.intentGateLevel = v }
+        if let m = d.object(forKey: "NOAHGestureMaxStep") as? Double, m >= 0, m <= 2000 { c.maxCursorStep = CGFloat(m) }
+        if let on = d.object(forKey: "NOAHGestureEconomy") as? Bool { c.economy = on }
+        if let s = d.object(forKey: "NOAHGestureEconomyIdle") as? Double, s >= 1, s <= 30 { c.economyIdleAfter = s }
+        if let w = d.object(forKey: "NOAHGestureVisionWidth") as? Int, [480, 640, 960, 1280].contains(w) { c.visionMaxWidth = w }
+        if let on = d.object(forKey: "NOAHGestureLeftModifiers") as? Bool { c.supportHandModifiers = on }
         if let s = d.object(forKey: "NOAHGestureDwellSeconds") as? Double, s >= 0.5, s <= 5 { c.dwellTime = s }
-        if d.bool(forKey: "NOAHGestureAnchorTip") { c.anchor = .indexTip }
+        if let tip = d.object(forKey: "NOAHGestureAnchorTip") as? Bool { c.anchor = tip ? .indexTip : .indexMCP }
         if let g = d.object(forKey: "NOAHGestureGain") as? Double, g >= 300, g <= 2000 { c.cursorGain = CGFloat(g) }
         if let r = d.object(forKey: "NOAHGestureDwellRadius") as? Double, r >= 6, r <= 40 { c.dwellRadius = CGFloat(r) }
         if let w = d.object(forKey: "NOAHGestureWindowButtons") as? Bool { c.windowButtonsEnabled = w }
@@ -273,6 +349,7 @@ struct VirtualMouseConfig: Sendable {
         if let v = d.object(forKey: "NOAHGestureMaxAccel") as? Double, v >= 1, v <= 8 { c.maxAccelerationGain = CGFloat(v) }
         if let v = d.object(forKey: "NOAHGestureAccelExponent") as? Double, v >= 0.5, v <= 4 { c.accelerationExponent = CGFloat(v) }
         if let v = d.object(forKey: "NOAHGestureAccelSpeed") as? Double, v >= 3, v <= 40 { c.accelerationSpeedRef = CGFloat(v) }
+        if let v = d.object(forKey: "NOAHGestureAccelSoftness") as? Double, v >= 0, v <= 1 { c.accelerationSoftness = CGFloat(v) }
         if let on = d.object(forKey: "NOAHGestureClutch") as? Bool { c.clutchEnabled = on }
         if let on = d.object(forKey: "NOAHGestureEngine") as? Bool { c.engineCursor = on }
         if let on = d.object(forKey: "NOAHGestureTextPinch") as? Bool { c.textPinchSelect = on }
@@ -354,15 +431,17 @@ struct DwellClickDetector: Sendable {
     var hold: TimeInterval = 1.5
     var radius: CGFloat = 14
     var rearm: CGFloat = 40
+    var cooldown: TimeInterval = 0
 
     private var origin: CGPoint?
+    private var lastFireAt: TimeInterval?
     private var armed = false
     private var anchor: CGPoint?
     private var since: TimeInterval?
 
     init() {}
 
-    init(config c: VirtualMouseConfig) { hold = c.dwellTime; radius = c.dwellRadius; rearm = c.dwellRearm }
+    init(config c: VirtualMouseConfig) { hold = c.dwellTime; radius = c.dwellRadius; rearm = c.dwellRearm; cooldown = c.dwellCooldown }
 
     /// Tudo do zero: precisa andar `rearm` antes do próximo clique.
     mutating func reset() { origin = nil; armed = false; anchor = nil; since = nil }
@@ -384,11 +463,12 @@ struct DwellClickDetector: Sendable {
             if hypot(p.x - o.x, p.y - o.y) >= rearm { armed = true; anchor = canFire ? p : nil; since = canFire ? t : nil }
             return nil
         }
-        guard canFire else { anchor = nil; since = nil; return nil }
+        let cooling = lastFireAt.map { t - $0 < cooldown } ?? false
+        guard canFire, !cooling else { anchor = nil; since = nil; return nil }
         guard let a = anchor, let s = since else { anchor = p; since = t; return nil }
         if hypot(p.x - a.x, p.y - a.y) > radius { anchor = p; since = t; return nil }
         guard t - s >= hold else { return nil }
-        armed = false; origin = a; anchor = nil; since = nil
+        armed = false; origin = a; anchor = nil; since = nil; lastFireAt = t
         return a
     }
 }

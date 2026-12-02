@@ -218,6 +218,15 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
                 var s = HandSample(points: pts, time: time)
                 s.confidence = hands[pick].confidence
                 s.hand = handLock.controlID ?? 0
+                // A outra mão (zoom com as duas mãos): a de maior confiança que não é a escolhida.
+                if let o = hands.indices.filter({ $0 != pick }).max(by: { hands[$0].confidence < hands[$1].confidence }),
+                   let rawO = try? hands[o].recognizedPoints(.all) {
+                    var op: [HandJoint: CGPoint] = [:]
+                    for (name, joint) in Self.jointMap {
+                        if let p = rawO[name], p.confidence > mouse.jointMinConfidence { op[joint] = p.location }
+                    }
+                    if op.count >= 15 { s.support = op }
+                }
                 frame = AirHandFrame(time: time, sample: s, confidence: s.confidence)
             }
         }
@@ -284,6 +293,18 @@ enum EventPoster {
                 events.append(e)
             case .scroll(let px):
                 events.append(CGEvent(scrollWheelEvent2Source: src, units: .pixel, wheelCount: 1, wheel1: px, wheel2: 0, wheel3: 0))
+            case .showDesktop:
+                for down in [true, false] {
+                    let e = CGEvent(keyboardEventSource: src, virtualKey: 99, keyDown: down)   // F3 = Mostrar Mesa
+                    e?.flags = .maskSecondaryFn
+                    events.append(e)
+                }
+            case .zoom(let zoomIn):
+                for down in [true, false] {
+                    let e = CGEvent(keyboardEventSource: src, virtualKey: zoomIn ? 24 : 27, keyDown: down)   // ⌘= / ⌘−
+                    e?.flags = .maskCommand
+                    events.append(e)
+                }
             case .minimizeWindow:
                 for down in [true, false] {
                     let e = CGEvent(keyboardEventSource: src, virtualKey: 46, keyDown: down)   // ⌘M

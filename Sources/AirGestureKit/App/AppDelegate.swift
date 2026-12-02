@@ -37,6 +37,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Machine learning da mão (dedos, intenção, zooms): aprende no uso e retreina sozinho, sem piora.
+        if let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+            NodeLearner.shared.enable(at: dir.appendingPathComponent("AirGesture/aprendizado.json"))
+        }
         camera = HandCamera { [weak self] st in
             Task { @MainActor in self?.statusChanged(st) }
         }

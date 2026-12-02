@@ -255,6 +255,8 @@ struct AirGestureConfig: Sendable, Equatable {
     var maxGain: Double = 4.2
     var accelExponent: Double = 1.6
     var accelSpeedRef: Double = 14
+    /// Rampa do meio suave (0 = potência pura; 1 = rampa em S) — mesma conta do mapeador (`BallisticCurve`).
+    var accelSoftness: Double = BallisticCurve.defaultSoftness
     // Zona morta (px) escalada pela profundidade: palma grande (perto, ~35 cm) = 1,5 px; pequena (~90 cm) = 2,0 px.
     var deadzoneNear: Double = 1.5
     var deadzoneFar: Double = 2.0
@@ -303,7 +305,7 @@ struct AirGestureConfig: Sendable, Equatable {
 
     func ballisticFactor(_ speed: Double) -> Double {
         let x = min(1, max(0, speed / max(accelSpeedRef, 0.001)))
-        return baseGain + (maxGain - baseGain) * pow(x, max(accelExponent, 0.1))
+        return baseGain + (maxGain - baseGain) * BallisticCurve.shape(x, exponent: accelExponent, softness: accelSoftness)
     }
 
     func deadzone(palm: Double) -> Double {
