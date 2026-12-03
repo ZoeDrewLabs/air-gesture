@@ -102,6 +102,34 @@ final class AirGestureSessionTests: XCTestCase {
         XCTAssertNotEqual(s.dockSnap.index, 2, "mexer na vertical passa para outro ícone")
     }
 
+    func testGridSnapMovesSquareBySquare() {
+        var g = TargetGridSnap()
+        g.items = (0..<6).map { CGRect(x: 340 + CGFloat($0 % 3) * 515, y: 360 + CGFloat($0 / 3) * 425, width: 490, height: 280) }
+        XCTAssertEqual(g.update(proposed: CGPoint(x: 500, y: 400), move: .zero), CGPoint(x: 585, y: 500))
+        _ = g.update(proposed: .zero, move: CGVector(dx: 530, dy: 0))
+        XCTAssertEqual(g.index, 1, "direita = vídeo do lado")
+        _ = g.update(proposed: .zero, move: CGVector(dx: 0, dy: 440))
+        XCTAssertEqual(g.index, 4, "baixo = vídeo de baixo")
+    }
+
+    func testPresenceGateSleepsAndWakes() {
+        var p = PresenceGate(now: 0)
+        XCTAssertEqual(p.observe(person: false, at: 31), .absent)
+        XCTAssertFalse(p.tracksHands)
+        XCTAssertNil(p.observe(person: true, at: 32), "uma leitura só não acorda")
+        XCTAssertEqual(p.observe(person: true, at: 33), .present)
+        XCTAssertEqual(p.screen(asleep: true, at: 40), .deep)
+    }
+
+    func testScrollBoostOnlyWithHandMovingTheSameWay() {
+        var b = ScrollHandBoost()
+        var t = 0.0, y: CGFloat = 5, px: Int32 = 0
+        for _ in 0..<15 { t += 1.0 / 30; px = b.apply(px: -10, handY: y, at: t) }
+        XCTAssertEqual(px, -10, "parada = leitura")
+        for _ in 0..<15 { t += 1.0 / 30; y -= 1.5 / 30; px = b.apply(px: -10, handY: y, at: t) }
+        XCTAssertLessThanOrEqual(px, -30, "descendo a mão = mais rápido")
+    }
+
     func testPhysicalMouseMoveIsFollowed() {
         var (s, t) = Self.engaged()
         let far = CGPoint(x: 100, y: 120)

@@ -35,6 +35,7 @@ public enum AirActivity: String, Sendable, Equatable {
     case dragging = "Arrastando"
     case scrolling = "Rolando"
     case zooming = "Zoom com as duas mãos"
+    case away = "Ninguém na frente (câmera em espera)"
 }
 
 struct AirGestureSession: Sendable {
@@ -75,6 +76,10 @@ struct AirGestureSession: Sendable {
         b.minStep = 18; b.exitDistance = 40; b.exitInwardOnly = false; b.exitPastEnds = true; b.catchMargin = 0
         return b
     }()
+    private(set) var gridSnap = TargetGridSnap()
+    /// Rolagem: ângulo parado = leitura; mão andando no mesmo sentido acelera (vindo do N.O.A.H., 02/12/2026).
+    var scrollBoostEnabled = true
+    private var scrollBoost = ScrollHandBoost()
     private var snapShown: CGPoint?
     private var rightPending = false
     private var tripleSeenAt: TimeInterval = -10
@@ -111,9 +116,11 @@ struct AirGestureSession: Sendable {
     }
 
     /// Fileira debaixo do cursor (nil = nenhuma). Preso, mantém a de antes.
-    mutating func setRow(_ items: [CGRect], vertical: Bool, track: Bool) {
-        guard uiSnap.index == nil else { return }
-        uiSnap.items = items; uiSnap.vertical = vertical; uiSnap.track = track
+    mutating func setRow(_ items: [CGRect], vertical: Bool, track: Bool, grid: Bool = false) {
+        guard uiSnap.index == nil, gridSnap.index == nil else { return }
+        // Quadrados (vídeos, ícones, fotos): 4 direções; fileira: um eixo só.
+        gridSnap.items = grid ? items : []
+        uiSnap.items = grid ? [] : items; uiSnap.vertical = vertical; uiSnap.track = track
         uiSnap.catchMargin = track ? 6 : 0; uiSnap.exitDistance = track ? 30 : 40
     }
 
@@ -124,13 +131,14 @@ struct AirGestureSession: Sendable {
     }
 
     /// O app deve ler a fileira debaixo do cursor? (com o ímã solto e sem rolar)
-    var wantsRow: Bool { snapEnabled && uiSnap.index == nil && parked == nil }
+    var wantsRow: Bool { snapEnabled && uiSnap.index == nil && gridSnap.index == nil && parked == nil }
 
     private mutating func snapPoint(_ target: CGPoint, move: CGVector, t: TimeInterval) -> CGPoint? {
         let mid = engine.layout.displays.reduce(CGRect.null) { $0.union($1) }
         if let p = buttonSnap.update(proposed: target, move: move, screenMid: mid.midY) { uiSnap.reset(); dockSnap.reset(); return p }
-        if let p = dockSnap.update(proposed: target, move: move, screenMid: dockSnap.vertical ? mid.midX : mid.midY) { uiSnap.reset(); return p }
-        guard t - lastScrollAt > 0.5 else { uiSnap.reset(); return nil }
+        if let p = dockSnap.update(proposed: target, move: move, screenMid: dockSnap.vertical ? mid.midX : mid.midY) { uiSnap.reset(); gridSnap.reset(); return p }
+        guard t - lastScrollAt > 0.5 else { uiSnap.reset(); gridSnap.reset(); return nil }
+        if !gridSnap.items.isEmpty { uiSnap.reset(); return gridSnap.update(proposed: target, move: move) }
         return uiSnap.update(proposed: target, move: move, screenMid: 0)
     }
 
@@ -217,12 +225,17 @@ struct AirGestureSession: Sendable {
                let iT = s.p(.indexTip), let mT = s.p(.middleTip), let iM = s.p(.indexMCP), let mM = s.p(.middleMCP) {
                 let v = ((iT.y + mT.y) / 2 - (iM.y + mM.y) / 2) / stable
                 scrollPx = tilt.update(tilt: v, dt: dt, at: t)
+                if scrollBoostEnabled, let px = scrollPx {
+                    scrollPx = scrollBoost.apply(px: px, handY: s.palmCenter.map { $0.y / stable }, at: t)
+                }
                 lastScrollAt = t
             } else {
                 tilt.poseLost(at: t)
+                if t - lastScrollAt > 0.3 { scrollBoost.reset() }
             }
         } else {
             tilt.poseLost(at: t)
+            if t - lastScrollAt > 0.3 { scrollBoost.reset() }
         }
         if scrollPx != nil, parked == nil { parked = engine.cursor }
 
@@ -260,7 +273,7 @@ struct AirGestureSession: Sendable {
                 }
             case .leftDragged(let p):
                 if rightPending { continue }
-                dockSnap.reset(); buttonSnap.reset(); uiSnap.reset(); snapShown = nil
+                dockSnap.reset(); buttonSnap.reset(); uiSnap.reset(); gridSnap.reset(); snapShown = nil
                 let q = brakeMove(p)
                 emit(.leftDragged(q)); recentPosts.append((t, q))
             case .leftDown(let p):

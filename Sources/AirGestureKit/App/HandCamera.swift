@@ -55,6 +55,91 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
 
     private let onStatus: @Sendable (AirStatus) -> Void
 
+    // MARK: Detector de presença (vindo do N.O.A.H., 02/12/2026) — estado só na `frameQueue`.
+    // Ninguém na frente 30 s = o Vision das mãos para (só rosto + tronco 1×/s); +120 s, tela dormindo ou Mac bloqueado
+    // = a câmera fecha e abre 1,5 s a cada 8 s para conferir; 2 conferências vendo alguém = a mão volta.
+    private var presence = PresenceGate()
+    private let faceRequest = VNDetectFaceRectanglesRequest()
+    private let humanRequest: VNDetectHumanRectanglesRequest = {
+        let r = VNDetectHumanRectanglesRequest()
+        r.upperBodyOnly = true
+        return r
+    }()
+    private var lastPresenceCheck: TimeInterval = 0
+    private var lastHandAt: TimeInterval = 0
+    private var feedOn = false
+    private var screenAsleep = false
+    private var probeGen = 0
+    private var screenObservers: [(NotificationCenter, NSObjectProtocol)] = []
+
+    /// Tela dormiu/bloqueou (true) ou acordou (false).
+    func setScreenAsleep(_ asleep: Bool) {
+        frameQueue.async { [self] in
+            screenAsleep = asleep
+            guard feedOn else { return }
+            if let l = presence.screen(asleep: asleep, at: ProcessInfo.processInfo.systemUptime) { presenceChanged(l) }
+            else if !asleep, presence.level != .deep { setSessionRunning(true) }
+        }
+    }
+
+    private func presenceChanged(_ l: PresenceGate.Level) {
+        switch l {
+        case .present, .absent:
+            probeGen &+= 1
+            setSessionRunning(!screenAsleep)
+        case .deep:
+            setSessionRunning(false)
+            scheduleProbe()
+        }
+        var st = lastStatus
+        st.activity = l == .present ? .noHand : .away
+        lastStatus = st
+        onStatus(st)
+    }
+
+    private func setSessionRunning(_ on: Bool) {
+        controlQueue.async { [self] in
+            if on, !session.isRunning, !session.inputs.isEmpty { session.startRunning() }
+            if !on, session.isRunning { session.stopRunning() }
+        }
+    }
+
+    private func scheduleProbe() {
+        probeGen &+= 1
+        let gen = probeGen
+        frameQueue.asyncAfter(deadline: .now() + presence.probeEvery) { [self] in
+            guard gen == probeGen, feedOn, !screenAsleep, presence.level == .deep else { return }
+            lastPresenceCheck = 0
+            setSessionRunning(true)
+            frameQueue.asyncAfter(deadline: .now() + presence.probeFor + 0.6) { [self] in
+                guard gen == probeGen, feedOn, presence.level == .deep else { return }
+                setSessionRunning(false)
+                scheduleProbe()
+            }
+        }
+    }
+
+    /// Rosto ou tronco no quadro?
+    private func personSeen(_ handler: VNImageRequestHandler) -> Bool {
+        try? handler.perform([faceRequest, humanRequest])
+        return !(faceRequest.results ?? []).isEmpty || (humanRequest.results ?? []).contains { $0.confidence > 0.5 }
+    }
+
+    private func watchScreen() {
+        guard screenObservers.isEmpty else { return }
+        let ws = NSWorkspace.shared.notificationCenter, dist = DistributedNotificationCenter.default()
+        func watch(_ c: NotificationCenter, _ name: Notification.Name, asleep: Bool) {
+            let o = c.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in self?.setScreenAsleep(asleep) }
+            screenObservers.append((c, o))
+        }
+        watch(ws, NSWorkspace.screensDidSleepNotification, asleep: true)
+        watch(ws, NSWorkspace.screensDidWakeNotification, asleep: false)
+        watch(ws, NSWorkspace.sessionDidResignActiveNotification, asleep: true)
+        watch(ws, NSWorkspace.sessionDidBecomeActiveNotification, asleep: false)
+        watch(dist, Notification.Name("com.apple.screenIsLocked"), asleep: true)
+        watch(dist, Notification.Name("com.apple.screenIsUnlocked"), asleep: false)
+    }
+
     init(onStatus: @escaping @Sendable (AirStatus) -> Void) {
         self.onStatus = onStatus
         super.init()
@@ -82,6 +167,9 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
         frameQueue.async { [self] in
             self.doubleClickInterval = doubleClickInterval
             air = nil; handLock.reset(); lastEmittedTime = -.infinity; lastFrame = 0; fps = 0
+            let now = ProcessInfo.processInfo.systemUptime
+            presence = PresenceGate(now: now); lastHandAt = now; feedOn = true; probeGen &+= 1
+            watchScreen()
         }
         controlQueue.async { [self] in
             guard let device = Self.pickDevice(), let input = try? AVCaptureDeviceInput(device: device) else {
@@ -114,6 +202,7 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
     }
 
     func stop(completion: (@Sendable () -> Void)? = nil) {
+        frameQueue.async { [self] in feedOn = false; probeGen &+= 1 }
         controlQueue.async { [self] in
             output.setSampleBufferDelegate(nil, queue: nil)
             if session.isRunning { session.stopRunning() }
@@ -199,8 +288,23 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
 
         var frame = AirHandFrame(time: time, sample: nil, confidence: 0)
         let handler = VNImageRequestHandler(cvPixelBuffer: pixels, orientation: .up, options: [:])
+        // Presença: ninguém na frente = o Vision das mãos não roda (só rosto + tronco 1×/s).
+        if !presence.tracksHands {
+            if now - lastPresenceCheck >= presence.absentCheckEvery {
+                lastPresenceCheck = now
+                if let l = presence.observe(person: personSeen(handler), at: now) { presenceChanged(l) }
+            }
+            if !presence.tracksHands { return }
+        } else if let l = presence.tick(at: now) {
+            presenceChanged(l); return
+        }
         if (try? handler.perform([request])) != nil {
             let hands = (request.results ?? []).filter { $0.confidence > mouse.observationMinConfidence }
+            if !hands.isEmpty { lastHandAt = now; _ = presence.observe(person: true, at: now) }
+            else if now - lastHandAt > 5, now - lastPresenceCheck >= presence.presentCheckEvery {
+                lastPresenceCheck = now
+                if let l = presence.observe(person: personSeen(handler), at: now) { presenceChanged(l) }
+            }
             let candidates: [HandLock.Candidate] = hands.map { o in
                 let side = o.chirality == .right ? 1 : (o.chirality == .left ? -1 : 0)
                 let w = try? o.recognizedPoint(.wrist), m = try? o.recognizedPoint(.middleMCP)
@@ -256,7 +360,7 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
                                 },
                                 row: { [weak self] r in
                                     guard let self else { return }
-                                    self.air?.setRow(r?.items ?? [], vertical: r?.vertical ?? true, track: r?.track ?? false)
+                                    self.air?.setRow(r?.items ?? [], vertical: r?.vertical ?? true, track: r?.track ?? false, grid: r?.grid ?? false)
                                 })
         }
 

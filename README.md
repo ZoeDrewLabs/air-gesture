@@ -38,7 +38,7 @@ Sente a uns 40–80 cm da câmera, com a mão na frente do peito (abaixo do rost
 | Pinça de 3 dedos (polegar + indicador + médio) | botão direito (abre os menus) |
 | Duas pinças rápidas no mesmo lugar | clique duplo |
 | Pinça, mover com os dedos juntos, abrir | arrastar / selecionar |
-| Indicador + médio esticados, apontando para cima / para baixo | rola a página para cima / para baixo (voltar ao meio para) |
+| Indicador + médio esticados, apontando para cima / para baixo | rola a página para cima / para baixo (voltar ao meio para); mover a mão no mesmo sentido ACELERA |
 | Punho fechado | “embreagem”: o cursor fica parado enquanto você reposiciona a mão |
 | Mão aberta → punho → empurrão rápido para a direita | minimiza a janela da frente (⌘M) |
 | Mão aberta → fecha rápido → tira da câmera | também minimiza (⌘M) — gesto rápido, não precisa segurar |
@@ -56,6 +56,13 @@ menu, links e dos 3 botões da janela, o cursor anda mais devagar (45% em cima d
 ícones ou menu, o cursor prende no centro (dedo parado = fica ali). Mexer ao longo da fileira passa para o próximo,
 um de cada vez, deslizando; afastar solta. Na barra de rolagem o cursor fica na linha da barra e anda ao longo dela,
 para clicar ou arrastar com a pinça.
+
+**Quadrados:** onde os itens não estão numa linha (vídeos do YouTube/Facebook, ícones do Finder, Fotos, álbuns do
+Music) o ímã anda quadrado por quadrado nas quatro direções, até a pinça clicar.
+
+**Detector de presença:** 30 s sem ninguém na frente (rosto, tronco ou mão) = o rastreio da mão para e a câmera só
+confere presença 1×/s; depois de mais 2 min, ou com a tela dormindo/Mac bloqueado, a câmera fecha e abre 1,5 s a cada
+8 s para ver se você voltou. Duas conferências vendo alguém = a mão volta.
 
 **Aprende com você (machine learning):** cada dedo e a “intenção de gesto” saem de modelos treinados com 100 mil
 mãos simuladas de pessoas diferentes (digitando, bebendo, segurando xícara ou celular, com isqueiro, fumando, mexendo

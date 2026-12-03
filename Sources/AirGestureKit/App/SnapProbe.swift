@@ -6,7 +6,7 @@ import Foundation
 // MARK: - Leitores do Dock e das fileiras da interface para os ímãs do Air Gesture (02/12/2026)
 // Vindos do N.O.A.H. (Services/GestureSnapLocators.swift), aqui síncronos na fila do `SnapProbe`.
 
-/// Lê os ícones do Dock pela Acessibilidade (fila do AX; o Dock quase não muda: pede de novo a cada 3 s).
+/// Lê os ícones do Dock pela Acessibilidade (fora da Main; o Dock quase não muda: o app pede de novo a cada 3 s).
 enum DockItemsLocator {
     /// Quadros dos ícones em coordenadas globais do Quartz (origem em cima à esquerda) e se o Dock é vertical.
     static func read() -> (items: [CGRect], titles: [String], vertical: Bool)? {
@@ -58,6 +58,8 @@ enum UIRowLocator {
         var vertical: Bool
         /// Barra de rolagem: um trilho só (o cursor anda livre ao longo dela).
         var track = false
+        /// Quadrados soltos (não uma linha): vídeos, ícones, fotos — anda nas 4 direções (`TargetGridSnap`).
+        var grid = false
     }
 
     static let containerRoles: Set<String> = [
@@ -66,8 +68,10 @@ enum UIRowLocator {
     ]
     static let itemRoles: Set<String> = [
         "AXRow", "AXOutlineRow", "AXCell", "AXButton", "AXMenuButton", "AXPopUpButton", "AXRadioButton", "AXTab",
-        "AXCheckBox", "AXMenuBarItem", "AXMenuItem", "AXLink", "AXDisclosureTriangle",
+        "AXCheckBox", "AXMenuBarItem", "AXMenuItem", "AXLink", "AXDisclosureTriangle", "AXImage",
     ]
+    /// Limite de elementos visitados ao procurar os "primos" (página da web pesada não trava a fila do AX).
+    nonisolated static let nodeBudget = 1500
 
     /// Síncrona: chame na fila do AX (`SnapProbe`), nunca na Main.
     static func row(at p: CGPoint) -> Row? {
@@ -122,14 +126,19 @@ enum UIRowLocator {
             }
             // 1) O item debaixo do ponto (sobe até 4 níveis: o texto do botão é filho dele).
             var item: AXUIElement?
+            func pressable(_ e: AXUIElement) -> Bool {
+                var names: CFArray?
+                guard AXUIElementCopyActionNames(e, &names) == .success, let list = names as? [String] else { return false }
+                return list.contains(kAXPressAction as String) || list.contains("AXOpen")
+            }
             for _ in 0..<5 {
                 let r = attr(el, kAXRoleAttribute as String)
-                if itemRoles.contains(r) { item = el; break }
+                if itemRoles.contains(r) || (r == "AXGroup" && pressable(el)) { item = el; break }
                 if containerRoles.contains(r) { return nil }
                 guard let up = parent(el) else { return nil }
                 el = up
             }
-            guard let item, let mine = frame(item), mine.width <= 900, mine.height <= 160 else { return nil }
+            guard let item, let mine = frame(item), mine.width <= 900, mine.height <= 600 else { return nil }
             let role = attr(item, kAXRoleAttribute as String)
             // 2) Irmãos do mesmo papel: no pai; se for só ele, um nível acima (barra de ferramentas embrulha cada botão
             // num grupo).
@@ -154,12 +163,14 @@ enum UIRowLocator {
             }
             if let box { found = found.filter { box.insetBy(dx: -2, dy: -2).contains(CGPoint(x: $0.0.midX, y: $0.0.midY)) } }
             found = found.filter { $0.0.width > 4 && $0.0.height > 4 && $0.0.width <= 900 && $0.0.height <= 160 }
-            guard found.count >= 2 else { return nil }
-            // 3) Alinhados? Coluna = centros com o mesmo x (±¼ da largura); linha = mesmo y. Grade/texto solto = nada.
+            // 3) Alinhados? Coluna = centros com o mesmo x (±¼ da largura); linha = mesmo y. Senão: QUADRADOS (os
+            // "primos" do mesmo papel e tamanho parecido, na mesma profundidade, em volta — vídeos, ícones, fotos).
             let xs = found.map(\.0.midX), ys = found.map(\.0.midY)
-            let col = (xs.max()! - xs.min()!) <= max(mine.width * 0.25, 6)
-            let line = (ys.max()! - ys.min()!) <= max(mine.height * 0.25, 6)
-            guard col != line else { return nil }
+            let col = found.count >= 2 && (xs.max()! - xs.min()!) <= max(mine.width * 0.25, 6)
+            let line = found.count >= 2 && (ys.max()! - ys.min()!) <= max(mine.height * 0.25, 6)
+            guard found.count >= 2, col != line else {
+                return cousins(of: item, role: role, mine: mine, box: box, attr: attr, parent: parent, children: children, frame: frame, title: title)
+            }
             let sorted = found.sorted { col ? $0.0.midY < $1.0.midY : $0.0.midX < $1.0.midX }
             // Itens sobrepostos (mesmo centro) = leitura repetida: fica um.
             var items: [(CGRect, String)] = []
@@ -167,6 +178,47 @@ enum UIRowLocator {
             guard items.count >= 2 else { return nil }
             return Row(items: items.map(\.0), titles: items.map(\.1), vertical: col)
         }
+    }
+
+    /// Quadrados: sobe até 6 níveis e, em cada um, junta os elementos na MESMA profundidade do item (primos) com o mesmo
+    /// papel e tamanho parecido (0,6–1,6×), à vista. Fica no nível que mais junta (máx. 200; orçamento de nós).
+    private static func cousins(of item: AXUIElement, role: String, mine: CGRect, box: CGRect?,
+                                attr: (AXUIElement, String) -> String, parent: (AXUIElement) -> AXUIElement?,
+                                children: (AXUIElement) -> [AXUIElement], frame: (AXUIElement) -> CGRect?,
+                                title: (AXUIElement) -> String) -> Row? {
+        func similar(_ f: CGRect) -> Bool {
+            let rw = f.width / max(mine.width, 1), rh = f.height / max(mine.height, 1)
+            return rw > 0.6 && rw < 1.6 && rh > 0.6 && rh < 1.6
+        }
+        let view = box ?? CGRect(x: -1e5, y: -1e5, width: 2e5, height: 2e5)
+        var best: [(CGRect, String)] = []
+        var anc: AXUIElement = item
+        var budget = nodeBudget
+        for depth in 1...6 {
+            guard let up = parent(anc) else { break }
+            anc = up
+            let r = attr(anc, kAXRoleAttribute as String)
+            if r == "AXWindow" || r == "AXApplication" { break }
+            var level = [anc]
+            for _ in 0..<depth {
+                var next: [AXUIElement] = []
+                for e in level { next += children(e); budget -= 1; if budget <= 0 { break } }
+                level = next
+                if budget <= 0 || level.count > 2000 { break }
+            }
+            guard budget > 0 else { break }
+            var got: [(CGRect, String)] = []
+            for e in level where attr(e, kAXRoleAttribute as String) == role {
+                guard let f = frame(e), similar(f), view.contains(CGPoint(x: f.midX, y: f.midY)) else { continue }
+                got.append((f, title(e)))
+            }
+            if got.count > best.count { best = got }
+            if best.count >= 200 { break }
+        }
+        var items: [(CGRect, String)] = []
+        for f in best where !items.contains(where: { hypot($0.0.midX - f.0.midX, $0.0.midY - f.0.midY) < 6 }) { items.append(f) }
+        guard items.count >= 2, items.contains(where: { $0.0.contains(CGPoint(x: mine.midX, y: mine.midY)) }) else { return nil }
+        return Row(items: items.map(\.0), titles: items.map(\.1), vertical: true, grid: true)
     }
 }
 

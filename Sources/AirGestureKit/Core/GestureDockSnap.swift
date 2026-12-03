@@ -82,10 +82,13 @@ struct TargetRowSnap: Sendable {
     private var along: CGFloat = 0
     private var away: CGFloat = 0
     private var perp: CGFloat = 0
+    /// Alvo que acabou de soltar: não prende de novo até o cursor sair dele (senão o cursor, ainda em cima do ícone,
+    /// era pego de volta no quadro seguinte e nunca saía).
+    private var skip: Int?
 
     init() {}
 
-    mutating func reset() { index = nil; along = 0; away = 0; perp = 0 }
+    mutating func reset() { if let i = index { skip = i }; index = nil; along = 0; away = 0; perp = 0 }
 
     private func perpRange(_ r: CGRect) -> (lo: CGFloat, hi: CGFloat) { vertical ? (r.minX, r.maxX - 1) : (r.minY, r.maxY - 1) }
     private func point(_ r: CGRect) -> CGPoint {
@@ -148,6 +151,8 @@ struct TargetRowSnap: Sendable {
             index = j
             return point(items[j])
         }
+        if let k = skip, k < items.count, items[k].insetBy(dx: -catchMargin, dy: -catchMargin).contains(p) { return nil }
+        skip = nil
         guard let i = items.firstIndex(where: { $0.insetBy(dx: -catchMargin, dy: -catchMargin).contains(p) }) else { return nil }
         index = i; along = 0; away = 0
         perp = vertical ? p.x : p.y
@@ -157,5 +162,72 @@ struct TargetRowSnap: Sendable {
             return vertical ? CGPoint(x: r.midX, y: trackPos) : CGPoint(x: trackPos, y: r.midY)
         }
         return point(items[i])
+    }
+}
+
+/// Ímã em GRADE (02/12/2026, pedido dela: "a gente pega toda e qualquer interface, como a do YouTube, e transforma em
+/// vários quadrados; o direcionamento vai ser quadrado por quadrado… até a pinça clicar"). Vídeos do YouTube/Facebook,
+/// ícones do Finder, Fotos, álbuns do Music: preso no centro do quadrado; mexer a mão passa para o VIZINHO naquela
+/// direção (o mais perto, um de cada vez) depois de andar ~`stepFraction` da distância até ele; sem vizinho, empurrar
+/// mais `exitDistance` solta.
+struct TargetGridSnap: Sendable {
+    var items: [CGRect] = []
+    var stepFraction: CGFloat = 1.0
+    var minStep: CGFloat = 24
+    var exitDistance: CGFloat = 60
+
+    private(set) var index: Int?
+    private var acc = CGVector.zero
+    private var skip: Int?
+
+    init() {}
+
+    mutating func reset() { if let i = index { skip = i }; index = nil; acc = .zero }
+
+    private func center(_ r: CGRect) -> CGPoint { CGPoint(x: r.midX, y: r.midY) }
+
+    /// Vizinho na direção (dx, dy unitário num eixo): à frente e não muito de lado; o de menor (frente + 2× lado).
+    func neighbor(of i: Int, dx: CGFloat, dy: CGFloat) -> Int? {
+        let c = center(items[i])
+        var best: (j: Int, score: CGFloat)?
+        for (j, r) in items.enumerated() where j != i {
+            let d = CGPoint(x: r.midX - c.x, y: r.midY - c.y)
+            let ahead = d.x * dx + d.y * dy
+            let side = abs(d.x * dy - d.y * dx)
+            guard ahead > 4, side < ahead * 1.2 + (dx != 0 ? items[i].height : items[i].width) * 0.5 else { continue }
+            let score = ahead + 2 * side
+            if best.map({ score < $0.score }) ?? true { best = (j, score) }
+        }
+        return best?.j
+    }
+
+    mutating func update(proposed p: CGPoint, move: CGVector) -> CGPoint? {
+        guard !items.isEmpty else { reset(); return nil }
+        if var i = index, i < items.count {
+            acc.dx += move.dx; acc.dy += move.dy
+            for _ in 0..<4 {
+                let horiz = abs(acc.dx) >= abs(acc.dy)
+                let a = horiz ? acc.dx : acc.dy
+                guard abs(a) > 0.5 else { break }
+                let s: CGFloat = a > 0 ? 1 : -1
+                guard let j = neighbor(of: i, dx: horiz ? s : 0, dy: horiz ? 0 : s) else {
+                    let half = (horiz ? items[i].width : items[i].height) / 2
+                    if abs(a) > half + exitDistance { reset(); return nil }
+                    break
+                }
+                let dist = horiz ? abs(items[j].midX - items[i].midX) : abs(items[j].midY - items[i].midY)
+                let step = max(dist * stepFraction, minStep)
+                guard abs(a) >= step else { break }
+                i = j
+                if horiz { acc.dx -= s * step; acc.dy = 0 } else { acc.dy -= s * step; acc.dx = 0 }
+            }
+            index = i
+            return center(items[i])
+        }
+        if let k = skip, k < items.count, items[k].contains(p) { return nil }
+        skip = nil
+        guard let i = items.firstIndex(where: { $0.contains(p) }) else { return nil }
+        index = i; acc = .zero
+        return center(items[i])
     }
 }

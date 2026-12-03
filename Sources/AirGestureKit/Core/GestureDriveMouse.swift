@@ -269,6 +269,16 @@ struct VirtualMouseConfig: Sendable {
     /// Ímã em QUALQUER fileira da interface (lista item por item, ícones de barra de ferramentas/painel), deslizando
     /// de um para o outro. `NOAHGestureUISnap = NO` desliga.
     var uiSnap = true
+    /// Detector de presença (02/12/2026, pedido dela): ninguém na frente = rastreio da mão parado, só conferência de
+    /// rosto/tronco 1×/s; depois de mais `presenceDeepAfter` s a câmera fecha e só abre de vez em quando para conferir.
+    /// `NOAHGesturePresence = NO` desliga; `NOAHGesturePresenceAfter` (10–600 s) muda o tempo até "ausente".
+    /// Mão andando no sentido da rolagem acelera (o ângulo parado continua o modo leitura). `NOAHGestureScrollBoost = NO`.
+    var scrollHandBoost = true
+    /// Avisos do Air Gesture na tela (pílula). Desligados por padrão (pedido dela, 02/12/2026). `NOAHGestureNotices = YES`.
+    var showNotices = false
+    var presenceDetect = true
+    var presenceAbsentAfter: TimeInterval = 30
+    var presenceDeepAfter: TimeInterval = 120
     var angleDead: CGFloat = 0.26
     var angleGain: CGFloat = 1100
     var angleExponent: CGFloat = 1.6
@@ -331,6 +341,10 @@ struct VirtualMouseConfig: Sendable {
         if let on = d.object(forKey: "NOAHGestureDockSnap") as? Bool { c.dockSnap = on }
         if let on = d.object(forKey: "NOAHGestureButtonSnap") as? Bool { c.buttonSnap = on }
         if let on = d.object(forKey: "NOAHGestureUISnap") as? Bool { c.uiSnap = on }
+        if let on = d.object(forKey: "NOAHGesturePresence") as? Bool { c.presenceDetect = on }
+        if let on = d.object(forKey: "NOAHGestureScrollBoost") as? Bool { c.scrollHandBoost = on }
+        if let on = d.object(forKey: "NOAHGestureNotices") as? Bool { c.showNotices = on }
+        if let v = d.object(forKey: "NOAHGesturePresenceAfter") as? Double, v >= 10, v <= 600 { c.presenceAbsentAfter = v }
         if let g = d.object(forKey: "NOAHGestureScrollAngleGain") as? Double, g >= 200, g <= 5000 { c.angleGain = CGFloat(g) }
         if let f = d.object(forKey: "NOAHGestureCameraFPS") as? Int, f >= 15, f <= 60 { c.cameraFPS = f }
         if let on = d.object(forKey: "NOAHGestureSubStep") as? Bool { c.subStep = on }
@@ -1113,5 +1127,46 @@ struct TargetBrake {
         let x = min(max((speed - reliefFrom) / max(reliefTo - reliefFrom, 1), 0), 1)
         let relief = x * x * (3 - 2 * x)
         return f + (1 - f) * relief
+    }
+}
+
+// MARK: - Aceleração da rolagem pela mão (02/12/2026, pedido dela)
+//
+// "O ângulo de 45° dos dedos parado continua rolando no modo leitura. Se eu estou com o dedo abaixado e descendo a mão,
+// ele desce mais rápido, até eu parar. A mesma coisa para cima." A rolagem pelo ângulo NÃO muda; a mão andando no
+// MESMO sentido multiplica a velocidade; mão parada (ou indo ao contrário) volta ao normal suave.
+struct ScrollHandBoost: Sendable {
+    /// Velocidade da mão (palmas/s) abaixo disto não acelera (tremor e o próprio giro dos dedos).
+    var dead: CGFloat = 0.35
+    /// Quanto multiplica por palma/s acima do `dead`.
+    var gain: CGFloat = 2.5
+    var maxBoost: CGFloat = 6
+    /// Suavização da velocidade da mão (s).
+    var smoothing: TimeInterval = 0.1
+
+    private var last: (y: CGFloat, t: TimeInterval)?
+    private var v: CGFloat = 0
+    private(set) var factor: CGFloat = 1
+
+    init() {}
+
+    mutating func reset() { last = nil; v = 0; factor = 1 }
+
+    /// `handY` = altura da mão na imagem (Vision: para cima = maior) em palmas; `px` = rolagem deste quadro (positivo =
+    /// sobe a página). Devolve a rolagem acelerada.
+    mutating func apply(px: Int32, handY: CGFloat?, at t: TimeInterval) -> Int32 {
+        if let y = handY {
+            if let l = last, t > l.t {
+                let dt = t - l.t
+                let raw = (y - l.y) / CGFloat(dt)
+                v += (raw - v) * CGFloat(dt / (smoothing + dt))
+            }
+            last = (y, t)
+        }
+        let same = (px > 0 && v > 0) || (px < 0 && v < 0)
+        let want = same ? min(1 + gain * max(abs(v) - dead, 0), maxBoost) : 1
+        factor += (want - factor) * 0.35   // sobe/desce em poucos quadros (sem tranco)
+        guard px != 0 else { return 0 }
+        return Int32((CGFloat(px) * factor).rounded())
     }
 }
