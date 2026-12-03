@@ -64,6 +64,15 @@ struct AirGestureSession: Sendable {
     /// Ímãs: Dock (sobe/desce = próximo ícone), botões da janela (esquerda/direita), fileiras da interface (lista item
     /// por item, abas, barras de ícones) e barra de rolagem (trilho). O app entrega os alvos lidos pela Acessibilidade.
     var snapEnabled = true
+    /// Palma virada (vindo do N.O.A.H., 03/12/2026): costas da mão para a câmera (palma para quem usa) = a mão não
+    /// interfere em nada; palma para o computador = prestando atenção. Punho, pinça/arrasto e rolagem não são barrados.
+    var palmGate = true
+    /// Mão principal (1 direita, −1 esquerda, 0 qualquer): o lado suposto quando o Vision não diz qual mão é.
+    var mainHand = 1
+    private var palmFacing = PalmFacingDetector()
+    /// Pinça fechada/arrastando sem mão desde quando (aguenta `VirtualMouseConfig.pinchMissingGrace`: aba do Chrome
+    /// puxada para fora, o puxão rápido perde a mão por alguns quadros).
+    private var pinchMissingSince: TimeInterval?
     private var pinchLock = PinchCloseLock()
     private(set) var dockSnap: TargetRowSnap = { var d = TargetRowSnap(); d.centerBelow = 1000; return d }()
     private var buttonSnap: TargetRowSnap = {
@@ -205,12 +214,27 @@ struct AirGestureSession: Sendable {
             }
         }
 
+        // Palma virada para quem usa (dorso CONFIRMADO para a câmera): como se não houvesse mão.
+        palmFacing.assumedHand = PalmHandSide(chirality: mainHand)
+        palmFacing.update(raw, hand: PalmHandSide(chirality: raw?.side ?? 0), at: t)
+        if palmGate, palmFacing.facingAway, f.sample != nil, engine.phase == .idle, rawPose != .fist, !scrollHold {
+            f.sample = nil
+        }
+
         // Portão de intenção: mão ocupada (celular, xícara, isqueiro, cigarro, cabelo) não controla o cursor.
         if intentGate, !scrollHold, let s = raw, engine.phase == .idle, let p = GestureIntentModel.prob(s) {
             let e = intentEMA.map { 0.6 * $0 + 0.4 * p } ?? p
             intentEMA = e
             if e < 0.25 { f.sample = nil }
         } else if raw == nil { intentEMA = nil }
+
+        // Pinça fechada/arrastando aguenta 0,5 s sem mão (o botão não sobe no meio do puxão).
+        let handSeen = f.sample?.palmSize != nil && f.sample?.p(.indexMCP) != nil && f.confidence >= engine.config.lostConfidence
+        if handSeen || !(engine.phase == .pressed || engine.phase == .dragging) { pinchMissingSince = nil }
+        else if t - (pinchMissingSince ?? t) < VirtualMouseConfig().pinchMissingGrace {
+            if pinchMissingSince == nil { pinchMissingSince = t }
+            return
+        }
 
         // Mouse/trackpad físico mexeu o cursor (longe de tudo o que postamos há pouco): o núcleo continua DALI.
         if let sc = systemCursor, engine.phase == .idle, parked == nil {

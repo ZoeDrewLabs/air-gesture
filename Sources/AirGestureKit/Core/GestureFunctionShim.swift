@@ -14,6 +14,11 @@ enum GestureFunctionWeights {
     static let tuning = FunctionTuning()
 }
 
+/// Perfil do iPhone "iCamera" do N.O.A.H. (03/12/2026): este app não tem o receptor do iPhone, então é igual ao do Mac.
+enum GestureFunctionWeightsIPhone {
+    static let tuning = FunctionTuning()
+}
+
 enum FunctionTrainer {
     static func apply(_ t: FunctionTuning, to c: inout VirtualMouseConfig) {}
     static func train(from base: VirtualMouseConfig, scale: Double, parallel: Bool) -> (tuning: FunctionTuning, report: [String]) {

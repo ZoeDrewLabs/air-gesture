@@ -5,28 +5,19 @@ import Foundation
 //
 // A câmera do Mac não mede distância: a "profundidade" é o TAMANHO APARENTE DA PALMA (perto = maior). Esse tamanho
 // também muda quando a mão gira (B86/B88), então o gesto exige a mudança de tamanho dentro de `window` (1,5 s: cabe
-// o atraso humano) e confirmada em `confirmFrames` quadros seguidos. A mão PODE andar de lado (pedido dela): no punho
-// sem limite; na pinça até `pinchMaxLateral` palmas (mais que isso é arrastar, não zoom).
-//   • pinça segurada + mão PARA A FRENTE (palma cresce `zoomStep`) = zoom in (⌘+); cada passo a mais repete;
-//   • pinça segurada + mão PARA TRÁS (palma encolhe) = zoom out (⌘−);
-//   • punho + AFASTAR da tela (palma encolhe `fistPull`) = Mostrar Mesa.
+// o atraso humano) e confirmada em `confirmFrames` quadros seguidos. A mão PODE andar de lado (pedido dela).
+//   • punho + AFASTAR da tela (palma encolhe `fistPull`) = ⌘M.
+// O zoom pela pinça para a frente/trás saiu em 03/12/2026: o único zoom é o das duas mãos (`TwoHandZoom`, pedido dela).
 // Pura e determinística. Chave `NOAHGestureDepth` (padrão ligado).
 struct DepthGestureDetector: Sendable {
-    enum Event: Equatable, Sendable { case zoomIn, zoomOut, showDesktop }
-    enum Hold: Equatable, Sendable { case none, pinch, fist }
+    enum Event: Equatable, Sendable { case showDesktop }
+    enum Hold: Equatable, Sendable { case none, fist }
 
-    /// Razão de tamanho por passo de zoom (1,12 = palma 12% maior).
-    var zoomStep: CGFloat = 1.12
     /// Punho afastando: palma até esta fração do tamanho inicial.
     var fistPull: CGFloat = 0.8
     /// A mudança tem que acontecer dentro deste tempo desde a referência (s).
     var window: TimeInterval = 1.5
-    /// Pinça andando de lado mais que isto (palmas, desde a referência) = é arrasto, não zoom. Punho: sem limite.
-    var pinchMaxLateral: CGFloat = 1.5
     var confirmFrames = 3
-    /// Pinça segurada parada por isto antes de valer (pinça rápida = clique, nunca zoom).
-    var pinchSettle: TimeInterval = 0.25
-    var cooldown: TimeInterval = 0.35
     var fistCooldown: TimeInterval = 1.5
 
     private var hold: Hold = .none
@@ -38,14 +29,10 @@ struct DepthGestureDetector: Sendable {
     private var streakDir = 0
     private var lastFire: TimeInterval = -10
     private var history: [CGFloat] = []
-    /// Quanto a palma já mudou de tamanho na janela (1 = nada). A pinça indo para a frente/trás também move o ponto
-    /// do cursor: enquanto `changing`, o tracker segura o começo do arrasto (senão o zoom virava arrasto).
-    private(set) var trend: CGFloat = 1
-    var changing: Bool { trend >= 1.06 }
 
     init() {}
 
-    mutating func reset() { hold = .none; holdSince = nil; samples.removeAll(); streak = 0; streakDir = 0; history.removeAll(); trend = 1 }
+    mutating func reset() { hold = .none; holdSince = nil; samples.removeAll(); streak = 0; streakDir = 0; history.removeAll() }
 
     /// `palm` = tamanho da palma no quadro; `center` = centro da palma (0…1 da imagem).
     mutating func update(hold h: Hold, palm: CGFloat?, center: CGPoint?, at t: TimeInterval) -> Event? {
@@ -54,83 +41,18 @@ struct DepthGestureDetector: Sendable {
         // Mediana de 3 quadros: um quadro com a palma mal lida não conta.
         history.append(palm); if history.count > 3 { history.removeFirst() }
         let size = history.sorted()[history.count / 2]
-        if h == .pinch, let s = holdSince, t - s < pinchSettle { samples = [(t, size, center)]; return nil }
         samples.removeAll { t - $0.t > window }
-        // Pinça: amostras de onde a mão estava longe demais de lado (arrasto) não valem como referência.
-        if h == .pinch { samples.removeAll { hypot(center.x - $0.center.x, center.y - $0.center.y) / $0.size > pinchMaxLateral } }
         defer { samples.append((t, size, center)) }
-        guard let biggest = samples.map(\.size).max(), let smallest = samples.map(\.size).min() else { trend = 1; return nil }
-        trend = max(size / smallest, biggest / size)
-        var dir = 0
-        switch h {
-        case .pinch: dir = size / smallest >= zoomStep ? 1 : (size / biggest <= 1 / zoomStep ? -1 : 0)
-        case .fist: dir = size / biggest <= fistPull ? -1 : 0
-        case .none: dir = 0
-        }
+        guard let biggest = samples.map(\.size).max() else { return nil }
+        let dir = size / biggest <= fistPull ? -1 : 0
         if dir == 0 { streak = 0; return nil }
         streak = dir == streakDir ? streak + 1 : 1
         streakDir = dir
         guard streak >= confirmFrames else { return nil }
-        let cd = h == .fist ? fistCooldown : cooldown
-        guard t - lastFire >= cd else { return nil }
+        guard t - lastFire >= fistCooldown else { return nil }
         lastFire = t; streak = 0
-        samples.removeAll()   // o próximo passo de zoom é medido a partir daqui
-        switch h {
-        case .pinch: return dir > 0 ? .zoomIn : .zoomOut
-        case .fist: return .showDesktop
-        case .none: return nil
-        }
-    }
-}
-
-// MARK: - Zoom de abrir/fechar os dedos (02/12/2026, escolha dela: "Abrir/fechar os dedos", como no celular)
-//
-//   • ZOOM +: pinça fechada e PARADA por `holdMin` s, depois abre o polegar e o indicador bem abertos (razão ≥
-//     `spreadRatio`) em até `spreadWindow` s. O clique dessa pinça fica esperando a janela: abriu largo = zoom, sem
-//     clique; não abriu = o clique sai normal (atraso só nas pinças longas e paradas).
-//   • ZOOM −: mão ABERTA (5 dedos) e fecha direto em pinça em até `closeWindow` s. A pinça é cancelada (não clica).
-// Pura e determinística. Chave `NOAHGestureSpreadZoom` (padrão ligado).
-struct PinchSpreadZoom: Sendable {
-    enum Pending: Equatable, Sendable { case zoomIn, expired }
-
-    var holdMin: TimeInterval = 0.3
-    var spreadRatio: CGFloat = 0.9
-    var spreadWindow: TimeInterval = 0.4
-    var closeWindow: TimeInterval = 0.45
-    var cooldown: TimeInterval = 0.4
-
-    private(set) var pendingSince: TimeInterval?
-    private var openPalmAt: TimeInterval?
-    private var lastFire: TimeInterval = -10
-
-    init() {}
-
-    mutating func reset() { pendingSince = nil; openPalmAt = nil }
-
-    /// A pinça soltou. true = segure o clique (pode ser o começo do zoom +).
-    mutating func released(heldFor held: TimeInterval, stationary: Bool, at t: TimeInterval) -> Bool {
-        guard held >= holdMin, stationary, t - lastFire >= cooldown else { return false }
-        pendingSince = t
-        return true
-    }
-
-    /// Quadro a quadro enquanto há clique esperando: `.zoomIn` (sem clique), `.expired` (solte o clique) ou nil.
-    mutating func pendingUpdate(ratio: CGFloat?, at t: TimeInterval) -> Pending? {
-        guard let s = pendingSince else { return nil }
-        if let r = ratio, r >= spreadRatio { pendingSince = nil; lastFire = t; return .zoomIn }
-        if t - s > spreadWindow { pendingSince = nil; return .expired }
-        return nil
-    }
-
-    /// Quadro com a mão aberta (5 dedos).
-    mutating func noteOpenPalm(at t: TimeInterval) { openPalmAt = t }
-
-    /// A pinça começou: true = veio direto da mão aberta = zoom −.
-    mutating func pinchBegan(at t: TimeInterval) -> Bool {
-        defer { openPalmAt = nil }
-        guard let o = openPalmAt, t - o <= closeWindow, t - lastFire >= cooldown else { return false }
-        lastFire = t
-        return true
+        samples.removeAll()
+        return .showDesktop
     }
 }
 

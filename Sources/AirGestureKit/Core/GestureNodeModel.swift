@@ -161,9 +161,9 @@ final class NodeLearner: @unchecked Sendable {
     private var retraining = false
     private var retrains = 0
     // Zooms (02/12/2026, regra dela: todo treino por simulação vai para o ML do app): valores pessoais achados pelo
-    // retreino com o simulador de zoom do app, e como ELA faz (velocidade das mãos, tempo de abrir os dedos).
+    // retreino com o simulador de zoom do app, e como ELA faz (velocidade das mãos).
     private var personalZoom: ZoomTuning?
-    private var zoomSpeeds: [Double] = [], openTimes: [Double] = []
+    private var zoomSpeeds: [Double] = []
     private var zoomGen = 0
     // Funções (cursor do dia a dia, círculo, deslizes, 4 dedos, toque, inclinação): treino pessoal 1×/dia.
     private var personalFunctions: FunctionTuning?
@@ -186,7 +186,7 @@ final class NodeLearner: @unchecked Sendable {
         var intent: NodeLogistic.Delta?; var intentLearned: Int?
         var fingerExamples: [[Example]]?; var intentExamples: [Example]?
         var personalFingers: [NodeLogistic]?; var personalIntent: NodeMLP?; var retrains: Int?
-        var personalZoom: ZoomTuning?; var zoomSpeeds: [Double]?; var openTimes: [Double]?
+        var personalZoom: ZoomTuning?; var zoomSpeeds: [Double]?
         var personalFunctions: FunctionTuning?; var functionsTrainedAt: Date?
     }
 
@@ -208,15 +208,16 @@ final class NodeLearner: @unchecked Sendable {
         }
         if let pi = s.personalIntent, pi.mean.count == IntentFeatures.count { personalIntent = pi }
         retrains = s.retrains ?? 0
-        personalZoom = s.personalZoom; zoomSpeeds = s.zoomSpeeds ?? []; openTimes = s.openTimes ?? []
+        personalZoom = s.personalZoom; zoomSpeeds = s.zoomSpeeds ?? []
         zoomGen += 1
         personalFunctions = s.personalFunctions; functionsTrainedAt = s.functionsTrainedAt
     }
 
-    /// Valores das funções em uso (pessoais depois de um retreino; senão os de fábrica).
-    func functionTuning() -> FunctionTuning {
+    /// Valores das funções em uso (pessoais depois de um retreino; senão os de fábrica). `iPhone` = leituras do
+    /// iCamera (60 quadros/s, juntas mais limpas): fábrica treinada com esse perfil (`GestureFunctionWeightsIPhone`).
+    func functionTuning(iPhone: Bool = false) -> FunctionTuning {
         lock.lock(); defer { lock.unlock() }
-        return (enabled ? personalFunctions : nil) ?? GestureFunctionWeights.tuning
+        return (enabled ? personalFunctions : nil) ?? (iPhone ? GestureFunctionWeightsIPhone.tuning : GestureFunctionWeights.tuning)
     }
 
     /// Treina as funções agora (testes e o botão de retreino); normalmente roda sozinho 1×/dia no retreino.
@@ -252,14 +253,6 @@ final class NodeLearner: @unchecked Sendable {
         let r = afterChangeLocked(); lock.unlock(); dispatch(r.0, retrain: r.1)
     }
 
-    /// Uso real: quanto tempo ela leva para abrir os dedos depois da pinça (zoom + de uma mão), em s.
-    func noteSpreadOpen(_ s: Double) {
-        guard s.isFinite, s > 0.02, s < 1 else { return }
-        lock.lock(); guard enabled else { lock.unlock(); return }
-        openTimes.append(s); if openTimes.count > 200 { openTimes.removeFirst(openTimes.count - 200) }
-        let r = afterChangeLocked(); lock.unlock(); dispatch(r.0, retrain: r.1)
-    }
-
     var examplesLearned: Int { lock.lock(); defer { lock.unlock() }; return learned }
     var intentExamplesCount: Int { lock.lock(); defer { lock.unlock() }; return intentLearned }
     var retrainCount: Int { lock.lock(); defer { lock.unlock() }; return retrains }
@@ -291,7 +284,7 @@ final class NodeLearner: @unchecked Sendable {
         intentDelta = .zero(IntentFeatures.count); intentLearned = 0
         fingerExamples = Finger.allCases.map { _ in [] }; intentExamples = []
         personalFingers = nil; personalIntent = nil; retrains = 0; sinceRetrain = 0
-        personalZoom = nil; zoomSpeeds = []; openTimes = []; zoomGen += 1
+        personalZoom = nil; zoomSpeeds = []; zoomGen += 1
         personalFunctions = nil; functionsTrainedAt = nil
         let u = url
         lock.unlock()
@@ -302,7 +295,7 @@ final class NodeLearner: @unchecked Sendable {
         Saved(learned: learned, deltas: deltas, intent: intentDelta, intentLearned: intentLearned,
               fingerExamples: fingerExamples, intentExamples: intentExamples,
               personalFingers: personalFingers, personalIntent: personalIntent, retrains: retrains,
-              personalZoom: personalZoom, zoomSpeeds: zoomSpeeds, openTimes: openTimes,
+              personalZoom: personalZoom, zoomSpeeds: zoomSpeeds,
               personalFunctions: personalFunctions, functionsTrainedAt: functionsTrainedAt)
     }
 
@@ -410,13 +403,13 @@ final class NodeLearner: @unchecked Sendable {
         let curFingers = personalFingers ?? GestureNodeWeights.fingers
         let curIntent = personalIntent ?? GestureNodeWeights.intent
         let n = simHands
-        let zCur = personalZoom ?? GestureZoomWeights.tuning, zs = zoomSpeeds, ot = openTimes
+        let zCur = personalZoom ?? GestureZoomWeights.tuning, zs = zoomSpeeds
         lock.unlock()
         let report = HandModelTrainer.retrain(simHands: n, seed: seed, fingerExamples: fe, intentExamples: ie, ownWeight: ownWeight,
                                               current: (curFingers, curIntent))
         // Zooms: as mesmas cenas do trainer (timeline do editor, PDF, Fotos, mãos fazendo outra coisa, cliques), com
         // metade das pessoas na velocidade DELA. Só troca o que não piorar.
-        let z = ZoomTrainer.search(current: zCur, budget: max(n / 2, 1500), seed: seed &+ 313, herSpeeds: zs, herOpenTimes: ot)
+        let z = ZoomTrainer.search(current: zCur, budget: max(n / 2, 1500), seed: seed &+ 313, herSpeeds: zs)
         let zoomChanged = z.tuning != zCur
         lock.lock()
         retraining = false

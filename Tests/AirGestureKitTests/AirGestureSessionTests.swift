@@ -15,14 +15,18 @@ final class AirGestureSessionTests: XCTestCase {
     }
 
     @discardableResult
-    static func feed(_ s: inout AirGestureSession, from t0: Double, dur: Double, fps: Double = 30,
+    /// `side`: o `HandRender` desenha o polegar à ESQUERDA da imagem (sem espelho) = mão esquerda com a palma para a
+    /// câmera (−1). A mesma figura dita direita (+1) = costas da mão para a câmera (palma virada).
+    static func feed(_ s: inout AirGestureSession, from t0: Double, dur: Double, fps: Double = 30, side: Int = -1,
                      cursor: ((Double) -> CGPoint?)? = nil, _ state: (Double) -> HandState?) -> (end: Double, out: [AirOutput]) {
         var out: [AirOutput] = []
         var t = t0
         for _ in 0..<Int((dur * fps).rounded()) {
             t += 1 / fps
             var rng = SimRNG(1)
-            let sample = state(t).map { HandRender.sample($0, time: t, sigma: 0, common: .zero, rng: &rng) }
+            let sample = state(t).map { h -> HandSample in
+                var x = HandRender.sample(h, time: t, sigma: 0, common: .zero, rng: &rng); x.side = side; return x
+            }
             let f = AirHandFrame(time: t, sample: sample, confidence: sample == nil ? 0 : 0.92)
             s.step(f, systemCursor: cursor?(t)) { out.append($0) }
         }
@@ -81,6 +85,38 @@ final class AirGestureSessionTests: XCTestCase {
         let ups = outs.compactMap { if case .leftUp(_, let n) = $0 { return n }; return nil }
         XCTAssertEqual(downs, [1, 2], "2ª pinça rápida no mesmo lugar = clique duplo nativo: \(outs)")
         XCTAssertEqual(ups, [1, 2])
+    }
+
+    /// Aba do Chrome puxada para fora (03/12/2026): a mão some ~0,4 s no puxão e a pinça continua apertada; mais de
+    /// 0,5 s sem mão solta o botão.
+    func testPinchSurvivesBriefHandLoss() {
+        func run(gap: Double) -> [AirOutput] {
+            var (s, t) = Self.engaged()
+            let close = Self.feed(&s, from: t, dur: 0.15) { u in Self.hand(pinch: max(0.8 - (u - t) * 8, 0.08)) }
+            let hold = Self.feed(&s, from: close.end, dur: 0.1) { _ in Self.hand(pinch: 0.08) }
+            let lost = Self.feed(&s, from: hold.end, dur: gap) { _ in nil }
+            return close.out + hold.out + lost.out
+        }
+        func ups(_ o: [AirOutput]) -> Int { o.filter { if case .leftUp = $0 { return true }; return false }.count }
+        let short = run(gap: 0.4)
+        XCTAssertTrue(short.contains { if case .leftDown = $0 { return true }; return false }, "a pinça apertou: \(short)")
+        XCTAssertEqual(ups(short), 0, "0,4 s sem mão: o botão continua apertado")
+        XCTAssertEqual(ups(run(gap: 0.9)), 1, "0,9 s sem mão: solta")
+    }
+
+    /// Palma virada (03/12/2026): costas da mão para a câmera = a mão não mexe o cursor; palma para a câmera = mexe.
+    func testBackOfHandDoesNotMoveCursor() {
+        func travel(side: Int, gate: Bool = true) -> CGFloat {
+            var s = AirGestureSession(layout: Self.screen, cursor: CGPoint(x: 720, y: 450), doubleClickInterval: 0.5)
+            s.palmGate = gate
+            let r = Self.feed(&s, from: 0, dur: 0.6, side: side) { _ in Self.hand() }
+            let start = s.engine.cursor
+            _ = Self.feed(&s, from: r.end, dur: 0.6, side: side) { u in Self.hand(wristX: 0.5 - 0.12 * min((u - r.end) / 0.4, 1)) }
+            return s.engine.cursor.x - start.x
+        }
+        XCTAssertGreaterThan(travel(side: -1), 100, "palma para a câmera: o cursor anda")
+        XCTAssertEqual(travel(side: 1), 0, "costas da mão para a câmera: nada acontece")
+        XCTAssertGreaterThan(travel(side: 1, gate: false), 100, "portão desligado: anda")
     }
 
     func testDockSnapHoldsIconAndStepsOneByOne() {

@@ -37,7 +37,7 @@ Sente a uns 40–80 cm da câmera, com a mão na frente do peito (abaixo do rost
 | Pinça (encostar polegar e indicador) e soltar | clique (o cursor TRAVA assim que os dedos começam a fechar) |
 | Pinça de 3 dedos (polegar + indicador + médio) | botão direito (abre os menus) |
 | Duas pinças rápidas no mesmo lugar | clique duplo |
-| Pinça, mover com os dedos juntos, abrir | arrastar / selecionar |
+| Pinça, mover com os dedos juntos, abrir | arrastar / selecionar (a mão pode sumir da câmera por até 0,5 s no puxão — tirar uma aba do Chrome, por exemplo — sem soltar) |
 | Indicador + médio esticados, apontando para cima / para baixo | rola a página para cima / para baixo (voltar ao meio para); mover a mão no mesmo sentido ACELERA |
 | Punho fechado | “embreagem”: o cursor fica parado enquanto você reposiciona a mão |
 | Mão aberta → punho → empurrão rápido para a direita | minimiza a janela da frente (⌘M) |
@@ -47,6 +47,9 @@ Sente a uns 40–80 cm da câmera, com a mão na frente do peito (abaixo do rost
 
 **Mão principal:** a direita, por padrão. A outra mão só assume quando a principal some da imagem por 1 segundo, e
 a principal retoma quando volta. Dá para trocar em *menu › Mão principal* (direita, esquerda ou qualquer uma).
+
+**Palma virada:** com as costas da mão para a câmera (palma virada para você), a mão não interfere em nada; com a
+palma para o computador, está prestando atenção. Punho, pinça/arrasto em andamento e a rolagem não são barrados.
 
 **Freio perto de alvos:** perto de botões (OK, Cancelar, Salvar), caixas de seleção, campos de texto, abas, itens de
 menu, links e dos 3 botões da janela, o cursor anda mais devagar (45% em cima do alvo, volta ao normal a 28 pt dele;

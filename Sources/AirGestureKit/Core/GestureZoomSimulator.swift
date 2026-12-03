@@ -12,33 +12,26 @@ import Foundation
 //   • zoom com as DUAS mãos (polegar+indicador) na timeline do editor de vídeo do N.O.A.H. (dar e tirar zoom),
 //     no PDF (ler e ampliar) e no app Fotos (ampliar muito e voltar);
 //   • as duas mãos fazendo outra coisa (digitando, falando com as mãos) — não pode dar zoom sozinho;
-//   • zoom de abrir/fechar os dedos de UMA mão (PDF/Fotos) e cliques normais que não podem virar zoom.
+//   O zoom de UMA mão (abrir/fechar os dedos) saiu em 03/12/2026: o único zoom é o das duas mãos (pedido dela).
 
-/// Os valores dos dois zooms (fábrica = `GestureZoomWeights.tuning`; pessoal = retreino no aparelho).
+/// Os valores do zoom de duas mãos (fábrica = `GestureZoomWeights.tuning`; pessoal = retreino no aparelho).
 struct ZoomTuning: Codable, Sendable, Equatable {
     // Duas mãos (`TwoHandZoom`).
     var step = 1.10, settle = 0.12, confirmFrames = 2.0, cooldown = 0.12, lostGrace = 0.5
-    // Uma mão (`PinchSpreadZoom`).
-    var holdMin = 0.3, spreadRatio = 0.9, spreadWindow = 0.4, closeWindow = 0.45
 
     init() {}
     init(_ v: [Double]) {
         step = v[0]; settle = v[1]; confirmFrames = v[2].rounded(); cooldown = v[3]; lostGrace = v[4]
-        holdMin = v[5]; spreadRatio = v[6]; spreadWindow = v[7]; closeWindow = v[8]
     }
-    var vector: [Double] { [step, settle, confirmFrames, cooldown, lostGrace, holdMin, spreadRatio, spreadWindow, closeWindow] }
-    /// Faixas da busca (mesma ordem do vetor). Índices 0–4 = duas mãos, 5–8 = uma mão.
-    static let ranges: [(lo: Double, hi: Double)] = [(1.04, 1.25), (0.04, 0.40), (1, 4), (0.03, 0.30), (0.15, 1.0),
-                                                     (0.15, 0.7), (0.7, 1.2), (0.2, 0.7), (0.2, 0.8)]
+    var vector: [Double] { [step, settle, confirmFrames, cooldown, lostGrace] }
+    /// Faixas da busca (mesma ordem do vetor).
+    static let ranges: [(lo: Double, hi: Double)] = [(1.04, 1.25), (0.04, 0.40), (1, 4), (0.03, 0.30), (0.15, 1.0)]
     static func clamp(_ v: [Double]) -> [Double] {
         zip(ranges, v).enumerated().map { i, p in let c = min(max(p.1, p.0.lo), p.0.hi); return i == 2 ? c.rounded() : c }
     }
 
     func apply(_ z: inout TwoHandZoom) {
         z.step = CGFloat(step); z.settle = settle; z.confirmFrames = Int(confirmFrames); z.cooldown = cooldown; z.lostGrace = lostGrace
-    }
-    func apply(_ s: inout PinchSpreadZoom) {
-        s.holdMin = holdMin; s.spreadRatio = CGFloat(spreadRatio); s.spreadWindow = spreadWindow; s.closeWindow = closeWindow
     }
 }
 
@@ -50,7 +43,6 @@ enum ZoomPlace: Int, CaseIterable, Sendable {
 
 struct TwoHandZoomRun: Sendable { var place: ZoomPlace; var ok = false; var over = 0; var time = 0.0; var stray = 0; var falseStop = 0 }
 struct ZoomIdleRun: Sendable { var events = 0; var seconds = 0.0 }
-struct SpreadZoomRun: Sendable { var inOK = false, outOK = false, falseIn = false, falseOut = false; var clickDelay = 0.0 }
 
 enum ZoomSimulator {
     /// Uma pessoa dá zoom com as duas mãos até o nível que quer (e às vezes volta), vendo a tela com atraso, e
@@ -165,129 +157,64 @@ enum ZoomSimulator {
         return run
     }
 
-    /// Zoom de UMA mão: (a) zoom + (pinça parada, abre largo), (b) clique normal que não pode virar zoom,
-    /// (c) zoom − (mão aberta → pinça direto), (d) mão aberta e, depois, uma pinça para clicar (não é zoom −).
-    static func spread(seed: UInt64, tuning: ZoomTuning, herOpenTimes: [Double] = []) -> SpreadZoomRun {
-        var rng = SimRNG2(seed &+ 0x5B2E)
-        var r = SpreadZoomRun()
-        let fps = rng.u(24, 30), dt = 1 / fps, noise = rng.u(0.03, 0.1), pStill = rng.u(0.7, 0.98)
-        // (a) zoom +
-        do {
-            var s = PinchSpreadZoom(); tuning.apply(&s)
-            let hold = rng.u(0.25, 0.9)
-            let openDur = !herOpenTimes.isEmpty && rng.chance(0.5) ? rng.pick(herOpenTimes) * exp(0.15 * rng.n()) : rng.u(0.08, 0.35)
-            let rmax = rng.u(0.75, 1.3)
-            if s.released(heldFor: hold, stationary: rng.chance(pStill), at: 1) {
-                var t = 1.0
-                while t < 2 {
-                    let k = min(1, (t - 1) / openDur)
-                    if let res = s.pendingUpdate(ratio: CGFloat(0.08 + (rmax - 0.08) * k + noise * rng.n()), at: t) { r.inOK = res == .zoomIn; break }
-                    t += dt
-                }
-            }
-        }
-        // (b) clique normal (às vezes longo, às vezes abre bem a mão depois)
-        do {
-            var s = PinchSpreadZoom(); tuning.apply(&s)
-            let hold = rng.chance(0.85) ? rng.u(0.05, 0.22) : rng.u(0.3, 0.8)
-            let rOpen = rng.chance(0.1) ? rng.u(0.8, 1.1) : rng.u(0.45, 0.85), openDur = rng.u(0.1, 0.4)
-            if s.released(heldFor: hold, stationary: rng.chance(pStill), at: 1) {
-                var t = 1.0
-                while t < 2 {
-                    let k = min(1, (t - 1) / openDur)
-                    if let res = s.pendingUpdate(ratio: CGFloat(0.08 + (rOpen - 0.08) * k + noise * rng.n()), at: t) {
-                        r.falseIn = res == .zoomIn; r.clickDelay = res == .expired ? t - 1 : 0; break
-                    }
-                    t += dt
-                }
-            }
-        }
-        // (c) zoom −: mão aberta lida em parte dos quadros, fecha em pinça
-        let pOpen = rng.u(0.6, 0.95)
-        do {
-            var s = PinchSpreadZoom(); tuning.apply(&s)
-            let palmFor = rng.u(0.2, 0.8), closeDur = rng.u(0.12, 0.6)
-            var t = 0.0
-            while t < palmFor { if rng.chance(pOpen) { s.noteOpenPalm(at: t) }; t += dt }
-            r.outOK = s.pinchBegan(at: palmFor + closeDur)
-        }
-        // (d) mão aberta (aceno, F3) e, um tempo depois, pinça para clicar
-        do {
-            var s = PinchSpreadZoom(); tuning.apply(&s)
-            let palmFor = rng.u(0.2, 1.5), gap = rng.u(0.2, 2.5), closeDur = rng.u(0.12, 0.6)
-            var t = 0.0
-            while t < palmFor { if rng.chance(pOpen) { s.noteOpenPalm(at: t) }; t += dt }
-            r.falseOut = s.pinchBegan(at: palmFor + gap + closeDur)
-        }
-        return r
-    }
 }
 
 /// Notas e busca (a mesma no trainer e no aparelho).
 enum ZoomTrainer {
     struct Score: Sendable {
-        var two: Double, spread: Double
+        var two: Double
         var text: String
         var perPlace: [ZoomPlace: Double] = [:]
     }
 
     /// `map` deixa o trainer de testes rodar em paralelo; no app é sequencial.
-    static func evaluate(_ z: ZoomTuning, n: Int, seed: UInt64, herSpeeds: [Double] = [], herOpenTimes: [Double] = [],
+    static func evaluate(_ z: ZoomTuning, n: Int, seed: UInt64, herSpeeds: [Double] = [],
                          map: (Int, (Int) -> TwoHandZoomRun) -> [TwoHandZoomRun] = { n, f in (0..<n).map(f) }) -> Score {
         let runs = map(n) { ZoomSimulator.twoHand(seed: seed &+ UInt64($0), tuning: z, herSpeeds: herSpeeds) }
         let idle = (0..<max(n / 4, 1)).map { ZoomSimulator.twoHandIdle(seed: seed &+ 7_000_000 &+ UInt64($0), tuning: z) }
-        let sp = (0..<n).map { ZoomSimulator.spread(seed: seed &+ 9_000_000 &+ UInt64($0), tuning: z, herOpenTimes: herOpenTimes) }
         let N = Double(n)
         let ok = Double(runs.filter(\.ok).count) / N
         let over = Double(runs.map(\.over).reduce(0, +)) / N, stray = Double(runs.map(\.stray).reduce(0, +)) / N
         let time = runs.map(\.time).reduce(0, +) / N, fstop = Double(runs.map(\.falseStop).reduce(0, +)) / N
         let idlePerMin = Double(idle.map(\.events).reduce(0, +)) / max(idle.map(\.seconds).reduce(0, +) / 60, 1e-9)
         let two = (1 - ok) + 0.3 * over + 0.5 * stray + 0.05 * time + 0.5 * idlePerMin
-        let inOK = Double(sp.filter(\.inOK).count) / N, outOK = Double(sp.filter(\.outOK).count) / N
-        let fIn = Double(sp.filter(\.falseIn).count) / N, fOut = Double(sp.filter(\.falseOut).count) / N
-        let delay = sp.map(\.clickDelay).reduce(0, +) / N
-        let spread = (1 - inOK) + (1 - outOK) + 6 * fIn + 6 * fOut + delay   // disparo errado pesa o dobro de não disparar
         var per: [ZoomPlace: Double] = [:]
         for p in ZoomPlace.allCases { let g = runs.filter { $0.place == p }; if !g.isEmpty { per[p] = Double(g.filter(\.ok).count) / Double(g.count) } }
-        let text = String(format: "2 mãos: chega no zoom certo %.1f%% · passa %.2f passos · zoom depois de fechar %.2f · tempo %.1f s · zoom à toa %.2f/min | 1 mão: zoom + %.1f%% · zoom − %.1f%% · clique virou zoom %.2f%% · zoom − à toa %.2f%% · clique atrasa %.0f ms",
-                          ok * 100, over, stray, time, idlePerMin, inOK * 100, outOK * 100, fIn * 100, fOut * 100, delay * 1000)
+        let text = String(format: "2 mãos: chega no zoom certo %.1f%% · passa %.2f passos · zoom depois de fechar %.2f · tempo %.1f s · zoom à toa %.2f/min",
+                          ok * 100, over, stray, time, idlePerMin)
         _ = fstop
-        return Score(two: two, spread: spread, text: text, perPlace: per)
+        return Score(two: two, text: text, perPlace: per)
     }
 
-    /// Busca aleatória + refinamento; valida em cenas NOVAS e só troca cada parte (duas mãos / uma mão) se não piorar.
-    static func search(current: ZoomTuning, budget: Int, seed: UInt64, herSpeeds: [Double] = [], herOpenTimes: [Double] = [],
+    /// Busca aleatória + refinamento; valida em cenas NOVAS e só troca se não piorar.
+    static func search(current: ZoomTuning, budget: Int, seed: UInt64, herSpeeds: [Double] = [],
                        map: (Int, (Int) -> TwoHandZoomRun) -> [TwoHandZoomRun] = { n, f in (0..<n).map(f) })
         -> (tuning: ZoomTuning, before: Score, after: Score) {
         var rng = SimRNG2(seed &+ 0x7E57)
         let cand1 = 24, n1 = max(20, budget * 40 / 100 / cand1)
-        var pool: [([Double], Score)] = [(current.vector, evaluate(current, n: n1, seed: seed, herSpeeds: herSpeeds, herOpenTimes: herOpenTimes, map: map))]
+        var pool: [([Double], Score)] = [(current.vector, evaluate(current, n: n1, seed: seed, herSpeeds: herSpeeds, map: map))]
         for _ in 0..<cand1 {
             let v = ZoomTuning.clamp(ZoomTuning.ranges.map { rng.u($0.lo, $0.hi) })
-            pool.append((v, evaluate(ZoomTuning(v), n: n1, seed: seed, herSpeeds: herSpeeds, herOpenTimes: herOpenTimes, map: map)))
+            pool.append((v, evaluate(ZoomTuning(v), n: n1, seed: seed, herSpeeds: herSpeeds, map: map)))
         }
-        // As duas partes são independentes: escolhe a melhor de cada.
+        // Melhor candidato e refinamento em volta dele.
         func best(_ part: (Score) -> Double) -> [Double] { pool.min { part($0.1) < part($1.1) }!.0 }
-        var bTwo = best(\.two), bSp = best(\.spread)
+        var bTwo = best(\.two)
         let n2 = max(20, budget * 30 / 100 / 16)
-        for i in 0..<16 {
-            let base = i % 2 == 0 ? bTwo : bSp
+        for _ in 0..<16 {
+            let base = bTwo
             let v = ZoomTuning.clamp(zip(base, ZoomTuning.ranges).map { x, r in x + 0.08 * (r.hi - r.lo) * rng.n() })
-            let s = evaluate(ZoomTuning(v), n: n2, seed: seed &+ 1, herSpeeds: herSpeeds, herOpenTimes: herOpenTimes, map: map)
-            let sb = evaluate(ZoomTuning(base), n: n2, seed: seed &+ 1, herSpeeds: herSpeeds, herOpenTimes: herOpenTimes, map: map)
-            if i % 2 == 0, s.two < sb.two { bTwo = v }
-            if i % 2 == 1, s.spread < sb.spread { bSp = v }
+            let s = evaluate(ZoomTuning(v), n: n2, seed: seed &+ 1, herSpeeds: herSpeeds, map: map)
+            let sb = evaluate(ZoomTuning(base), n: n2, seed: seed &+ 1, herSpeeds: herSpeeds, map: map)
+            if s.two < sb.two { bTwo = v }
         }
-        let cand = ZoomTuning(Array(bTwo[0..<5]) + Array(bSp[5..<9]))
+        let cand = ZoomTuning(bTwo)
         let n3 = max(40, budget * 30 / 100 / 2)
         let vSeed = seed &+ 50_000_000
-        let before = evaluate(current, n: n3, seed: vSeed, herSpeeds: herSpeeds, herOpenTimes: herOpenTimes, map: map)
-        let after = evaluate(cand, n: n3, seed: vSeed, herSpeeds: herSpeeds, herOpenTimes: herOpenTimes, map: map)
-        var out = current.vector
-        if after.two <= before.two { for i in 0..<5 { out[i] = cand.vector[i] } }
-        if after.spread <= before.spread { for i in 5..<9 { out[i] = cand.vector[i] } }
-        let chosen = ZoomTuning(out)
-        let final = chosen == current ? before : evaluate(chosen, n: n3, seed: vSeed, herSpeeds: herSpeeds, herOpenTimes: herOpenTimes, map: map)
+        let before = evaluate(current, n: n3, seed: vSeed, herSpeeds: herSpeeds, map: map)
+        let after = evaluate(cand, n: n3, seed: vSeed, herSpeeds: herSpeeds, map: map)
+        let chosen = after.two <= before.two ? cand : current
+        let final = chosen == current ? before : evaluate(chosen, n: n3, seed: vSeed, herSpeeds: herSpeeds, map: map)
         return (chosen, before, final)
     }
 }

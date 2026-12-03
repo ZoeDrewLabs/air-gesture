@@ -156,6 +156,7 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
             air?.scrollEnabled = s.scrollEnabled
             air?.minimizeEnabled = s.minimizeEnabled
             air?.brakeEnabled = s.targetBrake
+            air?.mainHand = s.mainHand
             if !s.targetBrake { air?.brake.reset() }
         }
     }
@@ -367,6 +368,7 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
                 a.scrollEnabled = settings.scrollEnabled
                 a.minimizeEnabled = settings.minimizeEnabled
                 a.brakeEnabled = settings.targetBrake
+                a.mainHand = settings.mainHand
                 air = a
             } else {
                 air?.engine.layout = .active()   // monitor ligado/desligado no meio do uso
@@ -410,6 +412,7 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
                 var s = HandSample(points: pts, time: time)
                 s.confidence = hands[pick].confidence
                 s.hand = handLock.controlID ?? 0
+                s.side = handLock.locked ?? 0   // palma virada: qual mão é
                 // A outra mão (zoom com as duas mãos): a de maior confiança que não é a escolhida.
                 if let o = hands.indices.filter({ $0 != pick }).max(by: { hands[$0].confidence < hands[$1].confidence }),
                    let rawO = try? hands[o].recognizedPoints(.all) {

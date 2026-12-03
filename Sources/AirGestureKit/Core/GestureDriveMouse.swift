@@ -48,16 +48,17 @@ struct VirtualMouseConfig: Sendable {
     /// Passo do meio do quadro (`CursorSubStep`, 02/12/2026): cursor a ~60 Hz sobre a câmera de 30 fps. Chave
     /// `NOAHGestureSubStep`.
     var subStep = true
-    /// Eixo Z virtual (`DepthGestureDetector`, 02/12/2026): pinça + frente/trás = zoom; punho + afastar = Mostrar Mesa.
-    /// Chave `NOAHGestureDepth`.
+    /// Eixo Z virtual (`DepthGestureDetector`, 02/12/2026): punho + afastar = ⌘M. Chave `NOAHGestureDepth`.
     var depthGestures = true
-    /// Zoom por pinça + mão para a frente/trás (eixo Z). Desligado 02/12/2026: ela escolheu abrir/fechar os dedos.
-    /// Chave `NOAHGestureDepthPinchZoom`.
-    var depthPinchZoom = false
-    /// Zoom de abrir/fechar os dedos (`PinchSpreadZoom`, 02/12/2026, escolha dela). Chave `NOAHGestureSpreadZoom`.
-    var spreadZoom = true
-    /// Zoom com as duas mãos (`TwoHandZoom`, 02/12/2026, ideia dela). Chave `NOAHGestureTwoHandZoom`.
+    /// Zoom com as duas mãos (`TwoHandZoom`, 02/12/2026, ideia dela): o ÚNICO zoom desde 03/12/2026 (pedido dela; o de
+    /// abrir/fechar os dedos e o da pinça para a frente/trás conflitavam e saíram). Chave `NOAHGestureTwoHandZoom`.
     var twoHandZoom = true
+    /// Palma virada (`PalmFacingDetector`, 03/12/2026, pedido dela): dorso da mão para a câmera (palma virada para ela) =
+    /// não interfere em nada; palma para o computador = prestando atenção. Chave `NOAHGesturePalmGate`.
+    var palmGate = true
+    /// Pinça fechada/arrastando aguenta este tempo sem mão antes de soltar (03/12/2026: aba do Chrome para fora; o
+    /// puxão rápido perde a mão por alguns quadros). Simulação em `GestureTuneDragTasks.swift`.
+    var pinchMissingGrace: TimeInterval = 0.5
     /// Palma aberta parada 0,8 s = F3 / Mostrar Mesa (`PalmHoldShortcut`, 02/12/2026). Chave `NOAHGesturePalmF3`.
     var palmShowDesktop = true
     /// Agarrar e sair rápido = ⌘M (`FistAwayDetector`, 02/12/2026). Chave `NOAHGestureFistAway`.
@@ -356,9 +357,8 @@ struct VirtualMouseConfig: Sendable {
         if let f = d.object(forKey: "NOAHGestureCameraFPS") as? Int, f >= 15, f <= 60 { c.cameraFPS = f }
         if let on = d.object(forKey: "NOAHGestureSubStep") as? Bool { c.subStep = on }
         if let on = d.object(forKey: "NOAHGestureDepth") as? Bool { c.depthGestures = on }
-        if let on = d.object(forKey: "NOAHGestureDepthPinchZoom") as? Bool { c.depthPinchZoom = on }
-        if let on = d.object(forKey: "NOAHGestureSpreadZoom") as? Bool { c.spreadZoom = on }
         if let on = d.object(forKey: "NOAHGestureTwoHandZoom") as? Bool { c.twoHandZoom = on }
+        if let on = d.object(forKey: "NOAHGesturePalmGate") as? Bool { c.palmGate = on }
         if let on = d.object(forKey: "NOAHGesturePalmF3") as? Bool { c.palmShowDesktop = on }
         if let on = d.object(forKey: "NOAHGestureFistAway") as? Bool { c.fistAwayFast = on }
         if let on = d.object(forKey: "NOAHGestureLearn") as? Bool { c.learnDaily = on }

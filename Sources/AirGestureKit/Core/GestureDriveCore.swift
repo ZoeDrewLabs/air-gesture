@@ -27,6 +27,9 @@ struct HandSample: Sendable {
     /// Qual mão é (02/12/2026): identidade da mão no controle pelo `HandLock` (0 = desconhecida). Mudou = outra mão
     /// assumiu: quem mede deslocamento recomeça a medida (sem pulo do cursor de uma mão para a outra).
     var hand: Int = 0
+    /// Lado da mão (03/12/2026, palma virada): 1 direita, -1 esquerda, 0 desconhecido (Mac: voto do `HandLock`;
+    /// iPhone: `chirality` do Vision mandada no pacote).
+    var side: Int = 0
     /// Juntas da OUTRA mão (a de apoio), quando o Vision viu duas (02/12/2026: mão de apoio modificadora,
     /// `SupportHandModifiers`). nil = só uma mão no quadro.
     var support: [HandJoint: CGPoint]?
