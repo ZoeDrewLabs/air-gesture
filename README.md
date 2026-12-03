@@ -34,7 +34,8 @@ Sente a uns 40–80 cm da câmera, com a mão na frente do peito (abaixo do rost
 | Gesto | O que faz |
 |---|---|
 | Apontar com o indicador e mover a mão | move o cursor (mão parada = cursor parado; a mão que treme não faz o cursor tremer) |
-| Pinça (encostar polegar e indicador) e soltar | clique |
+| Pinça (encostar polegar e indicador) e soltar | clique (o cursor TRAVA assim que os dedos começam a fechar) |
+| Pinça de 3 dedos (polegar + indicador + médio) | botão direito (abre os menus) |
 | Duas pinças rápidas no mesmo lugar | clique duplo |
 | Pinça, mover com os dedos juntos, abrir | arrastar / selecionar |
 | Indicador + médio esticados, apontando para cima / para baixo | rola a página para cima / para baixo (voltar ao meio para) |
@@ -50,6 +51,11 @@ a principal retoma quando volta. Dá para trocar em *menu › Mão principal* (d
 **Freio perto de alvos:** perto de botões (OK, Cancelar, Salvar), caixas de seleção, campos de texto, abas, itens de
 menu, links e dos 3 botões da janela, o cursor anda mais devagar (45% em cima do alvo, volta ao normal a 28 pt dele;
 80% dentro de caixas de diálogo). Mão rápida atravessando a tela não é freada. Liga/desliga no menu.
+
+**Ímã nos alvos:** em cima de um ícone do Dock, de um dos 3 botões da janela, de um item de lista, aba, barra de
+ícones ou menu, o cursor prende no centro (dedo parado = fica ali). Mexer ao longo da fileira passa para o próximo,
+um de cada vez, deslizando; afastar solta. Na barra de rolagem o cursor fica na linha da barra e anda ao longo dela,
+para clicar ou arrastar com a pinça.
 
 **Aprende com você (machine learning):** cada dedo e a “intenção de gesto” saem de modelos treinados com 100 mil
 mãos simuladas de pessoas diferentes (digitando, bebendo, segurando xícara ou celular, com isqueiro, fumando, mexendo

@@ -83,6 +83,25 @@ final class AirGestureSessionTests: XCTestCase {
         XCTAssertEqual(ups, [1, 2])
     }
 
+    func testDockSnapHoldsIconAndStepsOneByOne() {
+        var (s, t) = Self.engaged()
+        // Dock vertical à direita: 6 ícones de 100 pt. Cursor em cima do 3º.
+        s.setDock((0..<6).map { CGRect(x: 1340, y: 150 + CGFloat($0) * 100, width: 96, height: 96) }, vertical: true)
+        s.engine.follow(CGPoint(x: 1388, y: 380))
+        // Mão chega devagar (uns pontos) e para.
+        let still = Self.feed(&s, from: t, dur: 0.5) { u in Self.hand(wristX: 0.5 - 0.004 * min((u - t) / 0.2, 1)) }
+        let last = still.out.compactMap { if case .move(let p) = $0 { return p }; return nil }.last
+        if let last { XCTAssertEqual(last.y, 398, accuracy: 12, "dedo parado: preso no centro do ícone") }
+        XCTAssertEqual(s.dockSnap.index, 2)
+        t = still.end
+        // Mão anda na vertical: passa para o ícone vizinho (um de cada vez).
+        _ = Self.feed(&s, from: t, dur: 0.4) { u in
+            var h = Self.hand(); h.wrist.y += 0.06 * min((u - t) / 0.4, 1); return h
+        }
+        XCTAssertNotNil(s.dockSnap.index)
+        XCTAssertNotEqual(s.dockSnap.index, 2, "mexer na vertical passa para outro ícone")
+    }
+
     func testPhysicalMouseMoveIsFollowed() {
         var (s, t) = Self.engaged()
         let far = CGPoint(x: 100, y: 120)

@@ -491,6 +491,9 @@ struct PinchTracker: Sendable {
     /// dia: segurar um pouco mais que `holdThreshold` apertava o botão e qualquer tremida virava arrasto do link — o
     /// vídeo do YouTube não abria). false = como antes (segurou demais e soltou = nada).
     var clickOnLongRelease = false
+    /// Pinça de 3 dedos (polegar + indicador + médio) = BOTÃO DIREITO (02/12/2026, pedido dela: "pinça simples, botão
+    /// esquerdo; pinça tripla, botão direito, que abre os menus"). false = clique duplo, como era.
+    var tripleRightClick = true
 
     private(set) var downAt: TimeInterval?
     private var closeStreak = 0
@@ -560,7 +563,7 @@ struct PinchTracker: Sendable {
             let quick = t - start < holdThreshold
             defer { downAt = nil; indexSeen = false; middleSeen = false; tripleSeen = false }
             guard quick || clickOnLongRelease else { return nil }
-            if tripleSeen { return .doubleClick }
+            if tripleSeen { return tripleRightClick ? .rightClick : .doubleClick }
             if indexSeen { return .click }
             if middleSeen { return .rightClick }
             return nil

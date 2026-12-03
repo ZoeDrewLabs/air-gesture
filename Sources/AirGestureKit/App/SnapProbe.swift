@@ -1,0 +1,201 @@
+import ApplicationServices
+import AppKit
+import CoreGraphics
+import Foundation
+
+// MARK: - Leitores do Dock e das fileiras da interface para os ímãs do Air Gesture (02/12/2026)
+// Vindos do N.O.A.H. (Services/GestureSnapLocators.swift), aqui síncronos na fila do `SnapProbe`.
+
+/// Lê os ícones do Dock pela Acessibilidade (fila do AX; o Dock quase não muda: pede de novo a cada 3 s).
+enum DockItemsLocator {
+    /// Quadros dos ícones em coordenadas globais do Quartz (origem em cima à esquerda) e se o Dock é vertical.
+    static func read() -> (items: [CGRect], titles: [String], vertical: Bool)? {
+        guard let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first else { return nil }
+        let app = AXUIElementCreateApplication(dock.processIdentifier)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        func children(_ e: AXUIElement) -> [AXUIElement] {
+            var v: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(e, kAXChildrenAttribute as CFString, &v) == .success, let a = v as? [AXUIElement] else { return [] }
+            return a
+        }
+        func string(_ e: AXUIElement, _ k: String) -> String? {
+            var v: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(e, k as CFString, &v) == .success else { return nil }
+            return v as? String
+        }
+        func frame(_ e: AXUIElement) -> CGRect? {
+            var pv: CFTypeRef?, sv: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(e, kAXPositionAttribute as CFString, &pv) == .success,
+                  AXUIElementCopyAttributeValue(e, kAXSizeAttribute as CFString, &sv) == .success,
+                  let pv, let sv, CFGetTypeID(pv) == AXValueGetTypeID(), CFGetTypeID(sv) == AXValueGetTypeID() else { return nil }
+            var p = CGPoint.zero, s = CGSize.zero
+            AXValueGetValue(pv as! AXValue, .cgPoint, &p); AXValueGetValue(sv as! AXValue, .cgSize, &s)
+            return CGRect(origin: p, size: s)
+        }
+        guard let list = children(app).first(where: { string($0, kAXRoleAttribute) == "AXList" }) else { return nil }
+        let kinds: Set<String> = ["AXApplicationDockItem", "AXFolderDockItem", "AXTrashDockItem", "AXDocumentDockItem",
+                                  "AXMinimizedWindowDockItem", "AXURLDockItem"]
+        let found: [(CGRect, String)] = children(list).compactMap { e in
+            guard let sub = string(e, kAXSubroleAttribute), kinds.contains(sub), let f = frame(e), f.width > 4, f.height > 4 else { return nil }
+            return (f, string(e, kAXTitleAttribute) ?? "")
+        }
+        guard let fx = found.map(\.0.midX).min(), let fX = found.map(\.0.midX).max(),
+              let fy = found.map(\.0.midY).min(), let fY = found.map(\.0.midY).max() else { return nil }
+        let vertical = (fY - fy) > (fX - fx)
+        let sorted = found.sorted { vertical ? $0.0.midY < $1.0.midY : $0.0.midX < $1.0.midX }
+        return (sorted.map(\.0), sorted.map(\.1), vertical)
+    }
+}
+
+/// Fileira da interface debaixo do cursor (02/12/2026, pedido dela: "adapte para todas as interfaces: numa lista vai
+/// item por item; no painel de cima com vários ícones desliza de um para o outro"). Só LEITURA, fora da Main
+/// (`SnapProbe`); janela do próprio app = nil. Acha o item (linha, célula, botão, aba, item de menu…)
+/// debaixo do ponto e os IRMÃOS dele do mesmo papel, alinhados numa linha ou coluna (grade e texto solto não contam).
+enum UIRowLocator {
+    struct Row: Sendable {
+        var items: [CGRect]
+        var titles: [String]
+        var vertical: Bool
+        /// Barra de rolagem: um trilho só (o cursor anda livre ao longo dela).
+        var track = false
+    }
+
+    static let containerRoles: Set<String> = [
+        "AXWindow", "AXScrollArea", "AXWebArea", "AXApplication", "AXSplitGroup", "AXList", "AXTable", "AXOutline",
+        "AXBrowser", "AXLayoutArea",
+    ]
+    static let itemRoles: Set<String> = [
+        "AXRow", "AXOutlineRow", "AXCell", "AXButton", "AXMenuButton", "AXPopUpButton", "AXRadioButton", "AXTab",
+        "AXCheckBox", "AXMenuBarItem", "AXMenuItem", "AXLink", "AXDisclosureTriangle",
+    ]
+
+    /// Síncrona: chame na fila do AX (`SnapProbe`), nunca na Main.
+    static func row(at p: CGPoint) -> Row? {
+        let me = getpid()
+        do {
+            let system = AXUIElementCreateSystemWide()
+            var hit: AXUIElement?
+            guard AXUIElementCopyElementAtPosition(system, Float(p.x), Float(p.y), &hit) == .success, var el = hit else { return nil }
+            var pid: pid_t = 0
+            if AXUIElementGetPid(el, &pid) == .success, pid == me { return nil }
+            AXUIElementSetMessagingTimeout(el, 0.2)
+            func attr(_ e: AXUIElement, _ a: String) -> String {
+                var v: CFTypeRef?
+                return AXUIElementCopyAttributeValue(e, a as CFString, &v) == .success ? (v as? String ?? "") : ""
+            }
+            func parent(_ e: AXUIElement) -> AXUIElement? {
+                var v: CFTypeRef?
+                guard AXUIElementCopyAttributeValue(e, kAXParentAttribute as CFString, &v) == .success, let v,
+                      CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
+                return (v as! AXUIElement)
+            }
+            func children(_ e: AXUIElement) -> [AXUIElement] {
+                var v: CFTypeRef?
+                guard AXUIElementCopyAttributeValue(e, kAXChildrenAttribute as CFString, &v) == .success,
+                      let a = v as? [AXUIElement] else { return [] }
+                return a.count > 400 ? Array(a.prefix(400)) : a
+            }
+            func frame(_ e: AXUIElement) -> CGRect? {
+                var pv: CFTypeRef?, sv: CFTypeRef?
+                guard AXUIElementCopyAttributeValue(e, kAXPositionAttribute as CFString, &pv) == .success,
+                      AXUIElementCopyAttributeValue(e, kAXSizeAttribute as CFString, &sv) == .success,
+                      let pv, let sv, CFGetTypeID(pv) == AXValueGetTypeID(), CFGetTypeID(sv) == AXValueGetTypeID() else { return nil }
+                var o = CGPoint.zero, s = CGSize.zero
+                guard AXValueGetValue(pv as! AXValue, .cgPoint, &o), AXValueGetValue(sv as! AXValue, .cgSize, &s) else { return nil }
+                return CGRect(origin: o, size: s)
+            }
+            func title(_ e: AXUIElement) -> String {
+                for k in [kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute] as [String] {
+                    let s = attr(e, k); if !s.isEmpty { return s }
+                }
+                return ""
+            }
+            // 0) Barra de rolagem (ou o puxador dela) = trilho.
+            var probe = el
+            for _ in 0..<2 {
+                if attr(probe, kAXRoleAttribute as String) == "AXScrollBar", let f = frame(probe), f.width > 2, f.height > 2 {
+                    let vertical = f.height >= f.width
+                    return Row(items: [f], titles: [""], vertical: vertical, track: true)
+                }
+                guard let up = parent(probe) else { break }
+                probe = up
+            }
+            // 1) O item debaixo do ponto (sobe até 4 níveis: o texto do botão é filho dele).
+            var item: AXUIElement?
+            for _ in 0..<5 {
+                let r = attr(el, kAXRoleAttribute as String)
+                if itemRoles.contains(r) { item = el; break }
+                if containerRoles.contains(r) { return nil }
+                guard let up = parent(el) else { return nil }
+                el = up
+            }
+            guard let item, let mine = frame(item), mine.width <= 900, mine.height <= 160 else { return nil }
+            let role = attr(item, kAXRoleAttribute as String)
+            // 2) Irmãos do mesmo papel: no pai; se for só ele, um nível acima (barra de ferramentas embrulha cada botão
+            // num grupo).
+            var found: [(CGRect, String)] = []
+            var box: CGRect?
+            if let dad = parent(item) {
+                found = children(dad).filter { attr($0, kAXRoleAttribute as String) == role }.compactMap { e in frame(e).map { ($0, title(e)) } }
+                box = frame(dad)
+                if found.count < 2, let grand = parent(dad) {
+                    found = children(grand).flatMap { g -> [AXUIElement] in
+                        attr(g, kAXRoleAttribute as String) == role ? [g] : children(g).filter { attr($0, kAXRoleAttribute as String) == role }
+                    }.compactMap { e in frame(e).map { ($0, title(e)) } }
+                    box = frame(grand)
+                }
+            }
+            // Só o que está à vista (lista rolada tem linhas fora da área visível): área de rolagem acima, se houver.
+            var up = parent(item)
+            for _ in 0..<6 {
+                guard let u = up else { break }
+                if attr(u, kAXRoleAttribute as String) == "AXScrollArea" { box = frame(u); break }
+                up = parent(u)
+            }
+            if let box { found = found.filter { box.insetBy(dx: -2, dy: -2).contains(CGPoint(x: $0.0.midX, y: $0.0.midY)) } }
+            found = found.filter { $0.0.width > 4 && $0.0.height > 4 && $0.0.width <= 900 && $0.0.height <= 160 }
+            guard found.count >= 2 else { return nil }
+            // 3) Alinhados? Coluna = centros com o mesmo x (±¼ da largura); linha = mesmo y. Grade/texto solto = nada.
+            let xs = found.map(\.0.midX), ys = found.map(\.0.midY)
+            let col = (xs.max()! - xs.min()!) <= max(mine.width * 0.25, 6)
+            let line = (ys.max()! - ys.min()!) <= max(mine.height * 0.25, 6)
+            guard col != line else { return nil }
+            let sorted = found.sorted { col ? $0.0.midY < $1.0.midY : $0.0.midX < $1.0.midX }
+            // Itens sobrepostos (mesmo centro) = leitura repetida: fica um.
+            var items: [(CGRect, String)] = []
+            for f in sorted where items.last.map({ hypot($0.0.midX - f.0.midX, $0.0.midY - f.0.midY) > 3 }) ?? true { items.append(f) }
+            guard items.count >= 2 else { return nil }
+            return Row(items: items.map(\.0), titles: items.map(\.1), vertical: col)
+        }
+    }
+}
+
+/// Lê o Dock (a cada 3 s) e a fileira debaixo do cursor (~3×/s) numa fila própria e entrega na fila de quem chama.
+final class SnapProbe: @unchecked Sendable {
+    // `busy`/`lastRow`/`lastDock` só são tocados na fila de quem chama (a fila do Vision).
+    private let queue = DispatchQueue(label: "airgesture.snap", qos: .utility)
+    private var busy = false
+    private var lastRow: TimeInterval = -.infinity
+    private var lastDock: TimeInterval = -.infinity
+
+    func maybeRead(cursor c: CGPoint, wantRow: Bool, at t: TimeInterval, replyQueue: DispatchQueue,
+                   dock: @escaping @Sendable ((items: [CGRect], titles: [String], vertical: Bool)?) -> Void,
+                   row: @escaping @Sendable (UIRowLocator.Row?) -> Void) {
+        guard !busy else { return }
+        let readDock = t - lastDock > 3
+        let readRow = wantRow && t - lastRow > 0.3
+        guard readDock || readRow else { return }
+        if readDock { lastDock = t }
+        if readRow { lastRow = t }
+        busy = true
+        queue.async { [self] in
+            let d = readDock ? DockItemsLocator.read() : nil
+            let r = readRow && !TargetProbe.ownWindowUnder(c) ? UIRowLocator.row(at: c) : nil
+            replyQueue.async { [self] in
+                busy = false
+                if readDock { dock(d) }
+                if readRow { row(r) }
+            }
+        }
+    }
+}

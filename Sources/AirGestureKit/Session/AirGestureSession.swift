@@ -22,6 +22,8 @@ public enum AirOutput: Sendable, Equatable {
     case showDesktop
     /// Zoom com as duas mãos: true = ⌘= (zoom +), false = ⌘− (zoom −).
     case zoom(Bool)
+    /// Pinça de 3 dedos (polegar + indicador + médio) = botão direito (abre os menus).
+    case rightClick(CGPoint)
 }
 
 /// Estado para o menu (o que a mão está fazendo agora).
@@ -54,6 +56,29 @@ struct AirGestureSession: Sendable {
     var learnEnabled = true
     /// Portão de intenção: mão segurando celular, xícara, isqueiro, cigarro ou no cabelo não mexe o cursor.
     var intentGate = true
+    /// Pinça de 3 dedos = botão direito (vindo do N.O.A.H., 02/12/2026).
+    var tripleRightClick = true
+    /// Pinça COMEÇANDO a fechar trava o cursor: o ponteiro só navega.
+    var pinchLockEnabled = true
+    /// Ímãs: Dock (sobe/desce = próximo ícone), botões da janela (esquerda/direita), fileiras da interface (lista item
+    /// por item, abas, barras de ícones) e barra de rolagem (trilho). O app entrega os alvos lidos pela Acessibilidade.
+    var snapEnabled = true
+    private var pinchLock = PinchCloseLock()
+    private(set) var dockSnap: TargetRowSnap = { var d = TargetRowSnap(); d.centerBelow = 1000; return d }()
+    private var buttonSnap: TargetRowSnap = {
+        var b = TargetRowSnap()
+        b.vertical = false; b.minStep = 28; b.exitDistance = 34; b.exitInwardOnly = false; b.exitPastEnds = true; b.catchMargin = 6
+        return b
+    }()
+    private(set) var uiSnap: TargetRowSnap = {
+        var b = TargetRowSnap()
+        b.minStep = 18; b.exitDistance = 40; b.exitInwardOnly = false; b.exitPastEnds = true; b.catchMargin = 0
+        return b
+    }()
+    private var snapShown: CGPoint?
+    private var rightPending = false
+    private var tripleSeenAt: TimeInterval = -10
+    private var lastScrollAt: TimeInterval = -10
     private var palmShortcut = PalmHoldShortcut()
     private var fistAway = FistAwayDetector()
     private var twoZoom = TwoHandZoom()
@@ -79,6 +104,36 @@ struct AirGestureSession: Sendable {
 
     var busy: Bool { engine.phase != .idle }
 
+    /// Ícones do Dock (ordem do Dock). Preso, mantém a lista de antes (a ampliação do Dock mexe nos quadros).
+    mutating func setDock(_ items: [CGRect], vertical: Bool) {
+        guard dockSnap.index == nil else { return }
+        dockSnap.items = items; dockSnap.vertical = vertical
+    }
+
+    /// Fileira debaixo do cursor (nil = nenhuma). Preso, mantém a de antes.
+    mutating func setRow(_ items: [CGRect], vertical: Bool, track: Bool) {
+        guard uiSnap.index == nil else { return }
+        uiSnap.items = items; uiSnap.vertical = vertical; uiSnap.track = track
+        uiSnap.catchMargin = track ? 6 : 0; uiSnap.exitDistance = track ? 30 : 40
+    }
+
+    /// Fechar/minimizar/redimensionar da janela debaixo do cursor.
+    mutating func setWindowButtons(_ centers: [CGPoint]) {
+        let items = centers.sorted { $0.x < $1.x }.map { CGRect(x: $0.x - 9, y: $0.y - 9, width: 18, height: 18) }
+        if items != buttonSnap.items, buttonSnap.index == nil { buttonSnap.items = items }
+    }
+
+    /// O app deve ler a fileira debaixo do cursor? (com o ímã solto e sem rolar)
+    var wantsRow: Bool { snapEnabled && uiSnap.index == nil && parked == nil }
+
+    private mutating func snapPoint(_ target: CGPoint, move: CGVector, t: TimeInterval) -> CGPoint? {
+        let mid = engine.layout.displays.reduce(CGRect.null) { $0.union($1) }
+        if let p = buttonSnap.update(proposed: target, move: move, screenMid: mid.midY) { uiSnap.reset(); dockSnap.reset(); return p }
+        if let p = dockSnap.update(proposed: target, move: move, screenMid: dockSnap.vertical ? mid.midX : mid.midY) { uiSnap.reset(); return p }
+        guard t - lastScrollAt > 0.5 else { uiSnap.reset(); return nil }
+        return uiSnap.update(proposed: target, move: move, screenMid: 0)
+    }
+
     /// Um quadro. `systemCursor` = onde o cursor do sistema está agora (mouse/trackpad físico pode tê-lo movido).
     mutating func step(_ f: AirHandFrame, systemCursor: CGPoint?, emit: (AirOutput) -> Void) {
         let t = f.time
@@ -88,6 +143,11 @@ struct AirGestureSession: Sendable {
         recentPosts.removeAll { t - $0.t > 0.25 }
         let raw = f.sample
         let rawPose = raw.map { HandGestureClassifier.classify($0) }
+        tilt.grace = 0.3   // dedos para BAIXO fazem a pose piscar (N.O.A.H. B123)
+        let scrollHold = t - lastScrollAt < 0.6
+        let pd = raw.flatMap { HandGestureClassifier.pinchDistances($0) }
+        let tripleNow = pd.map { $0.index < 0.34 && $0.indexMiddle < 0.32 && $0.middle < 0.4 } ?? false
+        if tripleNow { tripleSeenAt = t }
         var f = f
         func learn(_ pose: HandPose, _ h: HandSample?) {
             guard learnEnabled, let h else { return }
@@ -131,7 +191,7 @@ struct AirGestureSession: Sendable {
         }
 
         // Portão de intenção: mão ocupada (celular, xícara, isqueiro, cigarro, cabelo) não controla o cursor.
-        if intentGate, let s = raw, engine.phase == .idle, let p = GestureIntentModel.prob(s) {
+        if intentGate, !scrollHold, let s = raw, engine.phase == .idle, let p = GestureIntentModel.prob(s) {
             let e = intentEMA.map { 0.6 * $0 + 0.4 * p } ?? p
             intentEMA = e
             if e < 0.25 { f.sample = nil }
@@ -157,6 +217,7 @@ struct AirGestureSession: Sendable {
                let iT = s.p(.indexTip), let mT = s.p(.middleTip), let iM = s.p(.indexMCP), let mM = s.p(.middleMCP) {
                 let v = ((iT.y + mT.y) / 2 - (iM.y + mM.y) / 2) / stable
                 scrollPx = tilt.update(tilt: v, dt: dt, at: t)
+                lastScrollAt = t
             } else {
                 tilt.poseLost(at: t)
             }
@@ -173,6 +234,7 @@ struct AirGestureSession: Sendable {
         // Freio perto de alvo: só o deslocamento de cada movimento encolhe (sem pulo); o núcleo segue o ponto freado.
         var out = before
         var braked = false
+        let held = pinchLockEnabled && pinchLock.update(ratio: pd?.index, pinching: engine.phase != .idle, at: t)
         func brakeMove(_ p: CGPoint) -> CGPoint {
             let d = CGVector(dx: p.x - out.x, dy: p.y - out.y)
             guard brakeEnabled else { out = p; return p }
@@ -184,17 +246,32 @@ struct AirGestureSession: Sendable {
         for e in events {
             switch e {
             case .move(let p):
-                if !isScrolling { let q = brakeMove(p); emit(.move(q)); recentPosts.append((t, q)) }
+                if !isScrolling {
+                    let from = out
+                    var q = held ? out : brakeMove(p)
+                    if held { braked = true }
+                    if snapEnabled, let sp = snapPoint(q, move: CGVector(dx: q.x - from.x, dy: q.y - from.y), t: t) {
+                        // Desliza até o centro do alvo (~0,07 s) em vez de saltar.
+                        let k = CGFloat(dt / (0.07 + dt)), a = snapShown ?? from
+                        q = CGPoint(x: a.x + (sp.x - a.x) * k, y: a.y + (sp.y - a.y) * k)
+                        snapShown = q; out = q; braked = true
+                    } else { snapShown = nil }
+                    emit(.move(q)); recentPosts.append((t, q))
+                }
             case .leftDragged(let p):
+                if rightPending { continue }
+                dockSnap.reset(); buttonSnap.reset(); uiSnap.reset(); snapShown = nil
                 let q = brakeMove(p)
                 emit(.leftDragged(q)); recentPosts.append((t, q))
             case .leftDown(let p):
                 out = p
+                if tripleRightClick, t - tripleSeenAt < 0.1 { rightPending = true; continue }
                 downClicks = clicks.next(at: p, time: t)
                 learn(.singlePointer, raw)
                 emit(.leftDown(p, clicks: downClicks)); recentPosts.append((t, p))
             case .leftUp(let p):
                 out = p
+                if rightPending { rightPending = false; emit(.rightClick(p)); recentPosts.append((t, p)); continue }
                 emit(.leftUp(p, clicks: downClicks)); recentPosts.append((t, p))
             case .compound(let id):
                 if id == CompoundGestureDefinition.minimizeToDock.id, minimizeEnabled, t - lastMinimizeAt > 1.5 {

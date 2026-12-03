@@ -41,6 +41,7 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
     private let mouse = VirtualMouseConfig()
     private var handLock = HandLock()
     private let probe = TargetProbe()
+    private let snapProbe = SnapProbe()
     private var air: AirGestureSession?
     private var settings = AirSettings()
     private var lastEmittedTime: TimeInterval = -.infinity
@@ -243,7 +244,20 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
                 for b in hit.windowButtons {
                     self.air?.brake.found(frame: CGRect(x: b.x - 7, y: b.y - 7, width: 14, height: 14), inDialog: false, at: now)
                 }
+                if hit.windowButtons.count == 3 { self.air?.setWindowButtons(hit.windowButtons) }
             }
+        }
+        // Ímãs: Dock e a fileira debaixo do cursor (lista, abas, barra de ícones, barra de rolagem).
+        if let a = air, a.snapEnabled, a.engine.engaged, frame.sample != nil {
+            snapProbe.maybeRead(cursor: a.engine.cursor, wantRow: a.wantsRow, at: time, replyQueue: frameQueue,
+                                dock: { [weak self] d in
+                                    guard let self else { return }
+                                    if let d { self.air?.setDock(d.items, vertical: d.vertical) } else { self.air?.setDock([], vertical: true) }
+                                },
+                                row: { [weak self] r in
+                                    guard let self else { return }
+                                    self.air?.setRow(r?.items ?? [], vertical: r?.vertical ?? true, track: r?.track ?? false)
+                                })
         }
 
         if now - lastStatusAt >= 0.25 {
@@ -304,6 +318,10 @@ enum EventPoster {
                     let e = CGEvent(keyboardEventSource: src, virtualKey: zoomIn ? 24 : 27, keyDown: down)   // ⌘= / ⌘−
                     e?.flags = .maskCommand
                     events.append(e)
+                }
+            case .rightClick(let p):
+                for type in [CGEventType.rightMouseDown, .rightMouseUp] {
+                    events.append(CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: p, mouseButton: .right))
                 }
             case .minimizeWindow:
                 for down in [true, false] {

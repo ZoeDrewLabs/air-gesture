@@ -161,8 +161,9 @@ struct VirtualMouseConfig: Sendable {
     var engineCursor = true
     var clutchHold: TimeInterval = 0.25
 
-    // Clique por permanência
-    var dwellEnabled = true
+    // Clique por permanência — DESLIGADO desde 02/12/2026 (pedido dela: "vamos tirar o clique por permanência; ter
+    // que ficar segurando em cima de alguma coisa para abrir"); o clique é a pinça. `NOAHGestureDwell = YES` religa.
+    var dwellEnabled = false
     /// 0,8 s (escolha dela, 02/12/2026; era 1,5 s).
     var dwellTime: TimeInterval = 0.8
     /// Só conta em cima de coisa clicável (botão, link, ícone do Dock, menu, aba, campo…), lida pelo AX. Área vazia =
@@ -251,6 +252,23 @@ struct VirtualMouseConfig: Sendable {
     /// "meio" aprendido. Zona ±15°, devagar no começo, máximo ~1000 px/s (antes até 8000). Chave
     /// `NOAHGestureScrollAngle` (NO = volta à inclinação em palmas). Velocidade: `NOAHGestureScrollAngleGain`.
     var scrollAngle = true
+    /// Quanto a pose de 2 dedos pode piscar sem parar a rolagem (s). 0,1 → 0,3 (02/12/2026, log dela: apontando os
+    /// dedos para BAIXO a pose piscava e a mão "deitava", e a rolagem para baixo nunca chegava a começar).
+    var scrollPoseGrace: TimeInterval = 0.3
+    /// Rolagem em andamento (ou começando) segura a mão mesmo "deitada" (dedos para baixo) por este tempo (s).
+    var scrollKeepsEngaged: TimeInterval = 0.6
+    /// Pinça de 3 dedos = botão direito (pedido dela, 02/12/2026). `NOAHGestureTripleRight = NO` volta ao clique duplo.
+    var tripleRightClick = true
+    /// Pinça COMEÇANDO a fechar trava o cursor (pedido dela, 02/12/2026: "o ponteiro fica só para navegação").
+    /// `NOAHGesturePinchLock = NO` desliga.
+    var pinchCloseLock = true
+    /// Ímã do Dock (sobe/desce = próximo ícone) e dos botões da janela (esquerda/direita = próximo botão).
+    /// `NOAHGestureDockSnap` / `NOAHGestureButtonSnap = NO` desligam.
+    var dockSnap = true
+    var buttonSnap = true
+    /// Ímã em QUALQUER fileira da interface (lista item por item, ícones de barra de ferramentas/painel), deslizando
+    /// de um para o outro. `NOAHGestureUISnap = NO` desliga.
+    var uiSnap = true
     var angleDead: CGFloat = 0.26
     var angleGain: CGFloat = 1100
     var angleExponent: CGFloat = 1.6
@@ -308,6 +326,11 @@ struct VirtualMouseConfig: Sendable {
         if let on = d.object(forKey: "NOAHGestureDwell") as? Bool { c.dwellEnabled = on }
         if let on = d.object(forKey: "NOAHGestureScrollTilt") as? Bool { c.scrollTilt = on }
         if let on = d.object(forKey: "NOAHGestureScrollAngle") as? Bool { c.scrollAngle = on }
+        if let on = d.object(forKey: "NOAHGestureTripleRight") as? Bool { c.tripleRightClick = on }
+        if let on = d.object(forKey: "NOAHGesturePinchLock") as? Bool { c.pinchCloseLock = on }
+        if let on = d.object(forKey: "NOAHGestureDockSnap") as? Bool { c.dockSnap = on }
+        if let on = d.object(forKey: "NOAHGestureButtonSnap") as? Bool { c.buttonSnap = on }
+        if let on = d.object(forKey: "NOAHGestureUISnap") as? Bool { c.uiSnap = on }
         if let g = d.object(forKey: "NOAHGestureScrollAngleGain") as? Double, g >= 200, g <= 5000 { c.angleGain = CGFloat(g) }
         if let f = d.object(forKey: "NOAHGestureCameraFPS") as? Int, f >= 15, f <= 60 { c.cameraFPS = f }
         if let on = d.object(forKey: "NOAHGestureSubStep") as? Bool { c.subStep = on }

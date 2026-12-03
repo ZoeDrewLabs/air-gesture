@@ -155,8 +155,14 @@ func buildHand(_ p: NodePerson, fingers fs: [FState], thumb ts: TState, _ r: ino
     case .half: theta = r.u(22, 42); psi = r.u(5, 25); bends = [r.u(5, 20), r.u(10, 30), r.u(10, 35)]
     case .pinch: theta = r.u(25, 50); psi = r.u(15, 40); bends = [r.u(0, 15), r.u(5, 25), r.u(5, 25)]
     }
+    // 2 dedos apontando para BAIXO ou de lado (rolagem para baixo, 02/12/2026: o log dela mostrou a pose piscando com
+    // os dedos para baixo — o simulador só tinha mãos de pé, ±35°). 35% das mãos de 2 dedos giram 60–175°.
+    var roll = p.tiltStyle.roll + r.n() * 15 * handSimDeg
+    if fs.map({ $0 == .ext }) == [true, true, false, false], r.chance(0.35) {
+        roll = (r.chance(0.5) ? 1 : -1) * r.u(60, 175) * handSimDeg
+    }
     let shape = HandShape(flex: flex, abdFactor: abdF, thumb: (theta, psi, bends), pinch: ts == .pinch,
-                          orient: (p.tiltStyle.roll + r.n() * 15 * handSimDeg, p.tiltStyle.pitch + r.n() * 15 * handSimDeg,
+                          orient: (roll, p.tiltStyle.pitch + r.n() * 15 * handSimDeg,
                                    p.tiltStyle.yaw + r.n() * 15 * handSimDeg),
                           scale: fixedScale ?? r.u(0.05, 0.2),
                           center: fixedCenter ?? CGPoint(x: r.u(0.25, 0.75), y: r.u(0.2, 0.6)))
