@@ -33,6 +33,9 @@ struct HandSample: Sendable {
     /// Juntas da OUTRA mão (a de apoio), quando o Vision viu duas (02/12/2026: mão de apoio modificadora,
     /// `SupportHandModifiers`). nil = só uma mão no quadro.
     var support: [HandJoint: CGPoint]?
+    /// Juntas em 3D (03/12/2026, MediaPipe no iPhone): 63 números (x, y, z em metros, ordem de `HandJoint`; z menor =
+    /// mais perto da câmera). nil = só 2D (Vision). Usado pela palma virada (`PalmFacingDetector.depthScore`).
+    var world: [Float]?
 
     func p(_ j: HandJoint) -> CGPoint? { points[j] }
 

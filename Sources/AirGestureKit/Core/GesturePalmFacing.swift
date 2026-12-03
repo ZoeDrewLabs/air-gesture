@@ -68,6 +68,10 @@ struct PalmFacingDetector: Sendable {
     var thumbWeight: CGFloat = 0.35
     /// Largura ÷ altura da imagem de onde vêm os pontos (16:9 = 1,78; 4:3 = 1,33). 1 = não corrige.
     var imageAspect: CGFloat = 1
+    /// Com juntas 3D (`HandSample.world`), a nota vem da profundidade (`depthScore`), que não precisa do lado da mão.
+    /// Fraca (|nota| < `depthMin`, mão reta) = volta ao voto 2D. `NOAHGesturePalm3D = NO` desliga.
+    var useDepth = true
+    var depthMin: CGFloat = 0.08
 
     // MARK: Estado
 
@@ -137,6 +141,28 @@ struct PalmFacingDetector: Sendable {
         return weight > 0 ? sum / weight : nil
     }
 
+    /// PALMA PELA PROFUNDIDADE (03/12/2026, juntas 3D do MediaPipe): os dedos dobram para o lado da PALMA. Se as
+    /// juntas dos dedos (meio, ponta) ficam do lado da câmera do plano da palma (punho, base do indicador, base do
+    /// mindinho), a palma está para a câmera. NÃO depende de saber se é a mão direita ou a esquerda (o limite do 2D).
+    /// −1…1 (positivo = palma para a câmera); perto de 0 com a mão bem aberta e reta (aí vale o voto 2D). nil = sem 3D.
+    static func depthScore(_ s: HandSample) -> CGFloat? {
+        guard let w = s.world, w.count == HandJoint.allCases.count * 3 else { return nil }
+        func v(_ j: HandJoint) -> SIMD3<Double> {
+            let i = j.rawValue * 3
+            return SIMD3(Double(w[i]), Double(w[i + 1]), Double(w[i + 2]))
+        }
+        let wr = v(.wrist), a = v(.indexMCP) - wr, b = v(.littleMCP) - wr
+        var n = SIMD3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+        let nl = (n * n).sum().squareRoot()
+        let palm = ((v(.middleMCP) - wr) * (v(.middleMCP) - wr)).sum().squareRoot()
+        guard nl > 1e-6, palm > 1e-4 else { return nil }
+        n /= nl
+        if n.z > 0 { n = -n }   // normal apontando para a câmera (z menor = mais perto)
+        let curl: [HandJoint] = [.indexPIP, .indexTip, .middlePIP, .middleTip, .ringPIP, .ringTip, .littlePIP, .littleTip]
+        let d = curl.map { ((v($0) - wr) * n).sum() }.reduce(0, +) / Double(curl.count)
+        return CGFloat(max(-1, min(1, d / palm * 3)))
+    }
+
     /// Nota final: positiva = palma para a câmera. `hand` já resolvida (direita/esquerda).
     static func score(_ s: HandSample, hand: PalmHandSide, mirrored: Bool, thumbWeight: CGFloat = 0.35,
                       aspect: CGFloat = 1) -> CGFloat? {
@@ -170,7 +196,8 @@ struct PalmFacingDetector: Sendable {
         let assumed = hand == .unknown
         let side = assumed ? assumedHand : hand
         let enter = enterLevel * (assumed ? assumedHandMargin : 1)
-        let sc = Self.score(s, hand: side, mirrored: mirrored, thumbWeight: thumbWeight, aspect: imageAspect)
+        var sc = Self.score(s, hand: side, mirrored: mirrored, thumbWeight: thumbWeight, aspect: imageAspect)
+        if useDepth, let d = Self.depthScore(s), abs(d) >= depthMin { sc = d }
         lastScore = sc
 
         let current = state == .towardCamera ? 1 : (state == .away ? -1 : 0)
