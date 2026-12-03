@@ -331,6 +331,9 @@ struct VirtualMouseConfig: Sendable {
     var airTapConfirmFrames = 3
     var airTapBaseSpread: CGFloat = 0.20
     var airTapReturnWithin: TimeInterval = 0.49
+    /// Quadro com pose "outra" até este tempo depois do último "apontando" segue no toque (03/12/2026: o indicador
+    /// avançando para a câmera encurta na imagem e a pose deixa de ser "apontando" NO MEIO do toque).
+    var airTapPoseGrace: TimeInterval = 0.5
 
     init() {}
 
