@@ -114,6 +114,31 @@ enum UIRowLocator {
                 }
                 return ""
             }
+            // Item REALMENTE à vista (02/12/2026, teste dela no Music: a lista continua POR BAIXO da barra de controles
+            // e o ímã prendia nas linhas escondidas, o cursor nunca chegava em avançar/pausar/capa). Confere pelo AX o
+            // que está em cima em 3 pontos do item: tem de ser ele (ou um filho dele). Coberto = fora do ímã.
+            func onTop(_ f: CGRect, role: String) -> Bool {
+                let pts = f.width >= f.height
+                    ? [CGPoint(x: f.midX, y: f.midY), CGPoint(x: f.minX + f.width * 0.2, y: f.minY + f.height * 0.8),
+                       CGPoint(x: f.maxX - f.width * 0.2, y: f.minY + f.height * 0.8)]
+                    : [CGPoint(x: f.midX, y: f.midY), CGPoint(x: f.midX, y: f.minY + f.height * 0.2), CGPoint(x: f.midX, y: f.maxY - f.height * 0.2)]
+                for q in pts {
+                    var h: AXUIElement?
+                    guard AXUIElementCopyElementAtPosition(system, Float(q.x), Float(q.y), &h) == .success, var e = h else { return false }
+                    var ok = false
+                    for _ in 0..<7 {
+                        if attr(e, kAXRoleAttribute as String) == role, let g = frame(e),
+                           abs(g.minX - f.minX) < 3, abs(g.minY - f.minY) < 3, abs(g.width - f.width) < 3, abs(g.height - f.height) < 3 { ok = true; break }
+                        guard let up = parent(e) else { break }
+                        e = up
+                    }
+                    if !ok { return false }
+                }
+                return true
+            }
+            func visibleOnly(_ list: [(CGRect, String)], role: String) -> [(CGRect, String)] {
+                list.count > 120 ? list : list.filter { onTop($0.0, role: role) }
+            }
             // 0) Barra de rolagem (ou o puxador dela) = trilho.
             var probe = el
             for _ in 0..<2 {
@@ -169,12 +194,16 @@ enum UIRowLocator {
             let col = found.count >= 2 && (xs.max()! - xs.min()!) <= max(mine.width * 0.25, 6)
             let line = found.count >= 2 && (ys.max()! - ys.min()!) <= max(mine.height * 0.25, 6)
             guard found.count >= 2, col != line else {
-                return cousins(of: item, role: role, mine: mine, box: box, attr: attr, parent: parent, children: children, frame: frame, title: title)
+                guard let r = cousins(of: item, role: role, mine: mine, box: box, attr: attr, parent: parent, children: children, frame: frame, title: title) else { return nil }
+                let shown = visibleOnly(Array(zip(r.items, r.titles)), role: role)
+                guard shown.count >= 2 else { return nil }
+                return Row(items: shown.map(\.0), titles: shown.map(\.1), vertical: true, grid: true)
             }
             let sorted = found.sorted { col ? $0.0.midY < $1.0.midY : $0.0.midX < $1.0.midX }
             // Itens sobrepostos (mesmo centro) = leitura repetida: fica um.
             var items: [(CGRect, String)] = []
             for f in sorted where items.last.map({ hypot($0.0.midX - f.0.midX, $0.0.midY - f.0.midY) > 3 }) ?? true { items.append(f) }
+            items = visibleOnly(items, role: role)
             guard items.count >= 2 else { return nil }
             return Row(items: items.map(\.0), titles: items.map(\.1), vertical: col)
         }

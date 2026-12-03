@@ -269,6 +269,9 @@ struct VirtualMouseConfig: Sendable {
     /// Ímã em QUALQUER fileira da interface (lista item por item, ícones de barra de ferramentas/painel), deslizando
     /// de um para o outro. `NOAHGestureUISnap = NO` desliga.
     var uiSnap = true
+    /// Mão RÁPIDA (cursor acima disto, pt/s) atravessa os ímãs sem prender — para chegar na barra de controles do Music,
+    /// no Dock etc. passando por cima de listas (02/12/2026, teste dela). Devagar, o ímã volta.
+    var snapPassSpeed: CGFloat = 1400
     /// Detector de presença (02/12/2026, pedido dela): ninguém na frente = rastreio da mão parado, só conferência de
     /// rosto/tronco 1×/s; depois de mais `presenceDeepAfter` s a câmera fecha e só abre de vez em quando para conferir.
     /// `NOAHGesturePresence = NO` desliga; `NOAHGesturePresenceAfter` (10–600 s) muda o tempo até "ausente".

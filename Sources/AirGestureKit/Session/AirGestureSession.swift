@@ -248,6 +248,7 @@ struct AirGestureSession: Sendable {
         var out = before
         var braked = false
         let held = pinchLockEnabled && pinchLock.update(ratio: pd?.index, pinching: engine.phase != .idle, at: t)
+        let passSpeed = VirtualMouseConfig().snapPassSpeed
         func brakeMove(_ p: CGPoint) -> CGPoint {
             let d = CGVector(dx: p.x - out.x, dy: p.y - out.y)
             guard brakeEnabled else { out = p; return p }
@@ -263,7 +264,10 @@ struct AirGestureSession: Sendable {
                     let from = out
                     var q = held ? out : brakeMove(p)
                     if held { braked = true }
-                    if snapEnabled, let sp = snapPoint(q, move: CGVector(dx: q.x - from.x, dy: q.y - from.y), t: t) {
+                    // Mão rápida atravessa os ímãs (lista do Music por baixo da barra de controles, por exemplo).
+                    if snapEnabled, hypot(q.x - from.x, q.y - from.y) / CGFloat(dt) > passSpeed {
+                        dockSnap.reset(); buttonSnap.reset(); uiSnap.reset(); gridSnap.reset(); snapShown = nil
+                    } else if snapEnabled, let sp = snapPoint(q, move: CGVector(dx: q.x - from.x, dy: q.y - from.y), t: t) {
                         // Desliza até o centro do alvo (~0,07 s) em vez de saltar.
                         let k = CGFloat(dt / (0.07 + dt)), a = snapShown ?? from
                         q = CGPoint(x: a.x + (sp.x - a.x) * k, y: a.y + (sp.y - a.y) * k)
