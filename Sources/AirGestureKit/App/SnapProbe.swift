@@ -251,31 +251,57 @@ enum UIRowLocator {
     }
 }
 
-/// Lê o Dock (a cada 3 s) e a fileira debaixo do cursor (~3×/s) numa fila própria e entrega na fila de quem chama.
+/// Janela de cima debaixo do ponto (02/12/2026, ímã dos cantos/bordas/barra): só o CGWindowList (sem AX), camada 0,
+/// com 24 pt de folga em volta (os cantos e as bordas ficam na beirada). Janela do próprio app = nil.
+enum WindowFrameLocator {
+    nonisolated static func frame(at p: CGPoint) -> CGRect? {
+        let me = getpid()
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                as? [[String: Any]] else { return nil }
+        for w in list {
+            guard (w[kCGWindowLayer as String] as? Int) == 0,
+                  let pid = w[kCGWindowOwnerPID as String] as? pid_t,
+                  let dict = w[kCGWindowBounds as String] as? NSDictionary,
+                  let rect = CGRect(dictionaryRepresentation: dict as CFDictionary),
+                  rect.width > 60, rect.height > 60,
+                  rect.insetBy(dx: -24, dy: -24).contains(p) else { continue }
+            return pid == me ? nil : rect
+        }
+        return nil
+    }
+}
+
+/// Lê o Dock (a cada 3 s) e a fileira debaixo do cursor e a janela (~3×/s) numa fila própria e entrega na fila de quem chama.
 final class SnapProbe: @unchecked Sendable {
     // `busy`/`lastRow`/`lastDock` só são tocados na fila de quem chama (a fila do Vision).
     private let queue = DispatchQueue(label: "airgesture.snap", qos: .utility)
     private var busy = false
     private var lastRow: TimeInterval = -.infinity
     private var lastDock: TimeInterval = -.infinity
+    private var lastWindow: TimeInterval = -.infinity
 
-    func maybeRead(cursor c: CGPoint, wantRow: Bool, at t: TimeInterval, replyQueue: DispatchQueue,
+    func maybeRead(cursor c: CGPoint, wantRow: Bool, wantWindow: Bool = false, at t: TimeInterval, replyQueue: DispatchQueue,
                    dock: @escaping @Sendable ((items: [CGRect], titles: [String], vertical: Bool)?) -> Void,
-                   row: @escaping @Sendable (UIRowLocator.Row?) -> Void) {
+                   row: @escaping @Sendable (UIRowLocator.Row?) -> Void,
+                   window: @escaping @Sendable (CGRect?) -> Void = { _ in }) {
         guard !busy else { return }
         let readDock = t - lastDock > 3
         let readRow = wantRow && t - lastRow > 0.3
-        guard readDock || readRow else { return }
+        let readWindow = wantWindow && t - lastWindow > 0.3
+        guard readDock || readRow || readWindow else { return }
         if readDock { lastDock = t }
         if readRow { lastRow = t }
+        if readWindow { lastWindow = t }
         busy = true
         queue.async { [self] in
             let d = readDock ? DockItemsLocator.read() : nil
             let r = readRow && !TargetProbe.ownWindowUnder(c) ? UIRowLocator.row(at: c) : nil
+            let w = readWindow ? WindowFrameLocator.frame(at: c) : nil
             replyQueue.async { [self] in
                 busy = false
                 if readDock { dock(d) }
                 if readRow { row(r) }
+                if readWindow { window(w) }
             }
         }
     }

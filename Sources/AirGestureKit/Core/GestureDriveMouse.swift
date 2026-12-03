@@ -269,6 +269,9 @@ struct VirtualMouseConfig: Sendable {
     /// Ímã em QUALQUER fileira da interface (lista item por item, ícones de barra de ferramentas/painel), deslizando
     /// de um para o outro. `NOAHGestureUISnap = NO` desliga.
     var uiSnap = true
+    /// Ímã da janela: 4 cantos + meio de cada lado (redimensionar) + meio da barra de cima (arrastar), 02/12/2026.
+    /// `NOAHGestureWindowSnap = NO` desliga.
+    var windowHandleSnap = true
     /// Mão RÁPIDA (cursor acima disto, pt/s) atravessa os ímãs sem prender — para chegar na barra de controles do Music,
     /// no Dock etc. passando por cima de listas (02/12/2026, teste dela). Devagar, o ímã volta.
     var snapPassSpeed: CGFloat = 1400
@@ -344,6 +347,7 @@ struct VirtualMouseConfig: Sendable {
         if let on = d.object(forKey: "NOAHGestureDockSnap") as? Bool { c.dockSnap = on }
         if let on = d.object(forKey: "NOAHGestureButtonSnap") as? Bool { c.buttonSnap = on }
         if let on = d.object(forKey: "NOAHGestureUISnap") as? Bool { c.uiSnap = on }
+        if let on = d.object(forKey: "NOAHGestureWindowSnap") as? Bool { c.windowHandleSnap = on }
         if let on = d.object(forKey: "NOAHGesturePresence") as? Bool { c.presenceDetect = on }
         if let on = d.object(forKey: "NOAHGestureScrollBoost") as? Bool { c.scrollHandBoost = on }
         if let on = d.object(forKey: "NOAHGestureNotices") as? Bool { c.showNotices = on }

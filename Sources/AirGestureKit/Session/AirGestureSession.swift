@@ -77,6 +77,8 @@ struct AirGestureSession: Sendable {
         return b
     }()
     private(set) var gridSnap = TargetGridSnap()
+    /// Cantos, bordas e meio da barra de título da janela debaixo do cursor (redimensionar/arrastar pinçando).
+    private(set) var windowSnap = WindowHandleSnap()
     /// Rolagem: ângulo parado = leitura; mão andando no mesmo sentido acelera (vindo do N.O.A.H., 02/12/2026).
     var scrollBoostEnabled = true
     private var scrollBoost = ScrollHandBoost()
@@ -130,12 +132,17 @@ struct AirGestureSession: Sendable {
         if items != buttonSnap.items, buttonSnap.index == nil { buttonSnap.items = items }
     }
 
+    /// Janela debaixo do cursor (quadro do CGWindowList; nil = nenhuma). Preso num canto, mantém a de antes.
+    mutating func setWindow(_ frame: CGRect?) { windowSnap.setWindow(frame) }
+    var wantsWindow: Bool { snapEnabled && windowSnap.handle == nil && parked == nil }
+
     /// O app deve ler a fileira debaixo do cursor? (com o ímã solto e sem rolar)
     var wantsRow: Bool { snapEnabled && uiSnap.index == nil && gridSnap.index == nil && parked == nil }
 
     private mutating func snapPoint(_ target: CGPoint, move: CGVector, t: TimeInterval) -> CGPoint? {
         let mid = engine.layout.displays.reduce(CGRect.null) { $0.union($1) }
         if let p = buttonSnap.update(proposed: target, move: move, screenMid: mid.midY) { uiSnap.reset(); dockSnap.reset(); return p }
+        if let p = windowSnap.update(proposed: target, move: move) { uiSnap.reset(); gridSnap.reset(); return p }
         if let p = dockSnap.update(proposed: target, move: move, screenMid: dockSnap.vertical ? mid.midX : mid.midY) { uiSnap.reset(); gridSnap.reset(); return p }
         guard t - lastScrollAt > 0.5 else { uiSnap.reset(); gridSnap.reset(); return nil }
         if !gridSnap.items.isEmpty { uiSnap.reset(); return gridSnap.update(proposed: target, move: move) }
@@ -266,7 +273,7 @@ struct AirGestureSession: Sendable {
                     if held { braked = true }
                     // Mão rápida atravessa os ímãs (lista do Music por baixo da barra de controles, por exemplo).
                     if snapEnabled, hypot(q.x - from.x, q.y - from.y) / CGFloat(dt) > passSpeed {
-                        dockSnap.reset(); buttonSnap.reset(); uiSnap.reset(); gridSnap.reset(); snapShown = nil
+                        dockSnap.reset(); buttonSnap.reset(); uiSnap.reset(); gridSnap.reset(); windowSnap.reset(); snapShown = nil
                     } else if snapEnabled, let sp = snapPoint(q, move: CGVector(dx: q.x - from.x, dy: q.y - from.y), t: t) {
                         // Desliza até o centro do alvo (~0,07 s) em vez de saltar.
                         let k = CGFloat(dt / (0.07 + dt)), a = snapShown ?? from
@@ -277,7 +284,7 @@ struct AirGestureSession: Sendable {
                 }
             case .leftDragged(let p):
                 if rightPending { continue }
-                dockSnap.reset(); buttonSnap.reset(); uiSnap.reset(); gridSnap.reset(); snapShown = nil
+                dockSnap.reset(); buttonSnap.reset(); uiSnap.reset(); gridSnap.reset(); windowSnap.reset(); snapShown = nil
                 let q = brakeMove(p)
                 emit(.leftDragged(q)); recentPosts.append((t, q))
             case .leftDown(let p):

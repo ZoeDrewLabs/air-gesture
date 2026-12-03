@@ -63,6 +63,9 @@ Music) o ímã anda quadrado por quadrado nas quatro direções, até a pinça c
 O ímã só pega o que está realmente à vista (uma lista que continua por baixo de uma barra, como no Music, não prende
 o cursor) e a mão rápida atravessa os ímãs sem prender.
 
+**Ímã na janela:** cada janela tem 9 ímãs: os 4 cantos e o meio de cada borda (pinçar e arrastar = redimensionar) e o
+meio da barra de título (pinçar e arrastar = mover a janela). Afastar a mão solta o ímã.
+
 **Detector de presença:** 30 s sem ninguém na frente (rosto, tronco ou mão) = o rastreio da mão para e a câmera só
 confere presença 1×/s; depois de mais 2 min, ou com a tela dormindo/Mac bloqueado, a câmera fecha e abre 1,5 s a cada
 8 s para ver se você voltou. Duas conferências vendo alguém = a mão volta.

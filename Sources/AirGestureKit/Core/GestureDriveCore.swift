@@ -218,12 +218,24 @@ enum HandGestureClassifier {
 enum PinchPoseGate {
     static let pointerRecency: TimeInterval = 0.6
 
+    /// Ponta do indicador LONGE da palma (em palmas) = indicador não está enrolado na mão: com o polegar encostado é
+    /// pinça, nunca punho (02/12/2026, log dela: pinças lidas como `fist` muito tempo depois do último "apontar" eram
+    /// descartadas — 1035 quadros "punho" com pinça < 0,3; no punho de verdade a ponta do indicador encosta na palma).
+    static let indexOutFromPalm: CGFloat = 0.85
+
     static func treatAsPinch(pose: HandPose, pinching: Bool, ratio: CGFloat?, onThreshold: CGFloat,
-                             sincePointer: TimeInterval, dictating: Bool) -> Bool {
+                             sincePointer: TimeInterval, dictating: Bool, indexTipToPalm: CGFloat? = nil) -> Bool {
         guard pose == .fist || pose == .other else { return false }
         if pinching { return true }
         guard let ratio, ratio < onThreshold + 0.05, !dictating else { return false }
+        if let d = indexTipToPalm, d > indexOutFromPalm { return true }
         return sincePointer <= pointerRecency
+    }
+
+    /// Ponta do indicador → centro da palma, em palmas (nil = sem leitura).
+    static func indexTipToPalm(_ s: HandSample) -> CGFloat? {
+        guard let tip = s.p(.indexTip), let c = s.palmCenter, let sz = s.palmSize, sz > 0.01 else { return nil }
+        return HandSample.distance(tip, c) / sz
     }
 }
 

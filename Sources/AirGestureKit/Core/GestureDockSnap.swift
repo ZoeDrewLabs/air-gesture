@@ -231,3 +231,68 @@ struct TargetGridSnap: Sendable {
         return center(items[i])
     }
 }
+
+/// Ímã da JANELA (02/12/2026, pedido dela: "ímã nos quatro cantos para redimensionar… um ímã em cada borda… e um na
+/// parte do meio da barra para segurar e reposicionar"). Nove pontos da janela debaixo do cursor: 4 cantos e o meio de
+/// cada lado (redimensionar) e o meio da barra de cima (arrastar). Perto de um ponto (`catchRadius`) o cursor PRENDE nele
+/// (dedo parado = fica); a pinça segura e arrasta dali. Afastar mais que `exitDistance` solta.
+struct WindowHandleSnap: Sendable {
+    enum Handle: String, Sendable, CaseIterable {
+        case topLeft, top, topRight, right, bottomRight, bottom, bottomLeft, left, titleBar
+    }
+    var catchRadius: CGFloat = 20
+    var exitDistance: CGFloat = 34
+    /// Altura da barra de título: o ponto de arrastar fica no meio dela.
+    var titleBarHeight: CGFloat = 28
+
+    private(set) var window: CGRect?
+    private(set) var handle: Handle?
+    private var offset = CGVector.zero
+    private var skip: Handle?
+
+    init() {}
+
+    mutating func setWindow(_ w: CGRect?) {
+        guard handle == nil else { return }   // preso: mantém a janela de antes até soltar
+        window = w
+    }
+
+    mutating func reset() { if let h = handle { skip = h }; handle = nil; offset = .zero }
+
+    func point(_ h: Handle, in w: CGRect) -> CGPoint {
+        switch h {
+        case .topLeft: CGPoint(x: w.minX, y: w.minY)
+        case .top: CGPoint(x: w.midX, y: w.minY)
+        case .topRight: CGPoint(x: w.maxX - 1, y: w.minY)
+        case .right: CGPoint(x: w.maxX - 1, y: w.midY)
+        case .bottomRight: CGPoint(x: w.maxX - 1, y: w.maxY - 1)
+        case .bottom: CGPoint(x: w.midX, y: w.maxY - 1)
+        case .bottomLeft: CGPoint(x: w.minX, y: w.maxY - 1)
+        case .left: CGPoint(x: w.minX, y: w.midY)
+        case .titleBar: CGPoint(x: w.midX, y: w.minY + min(titleBarHeight / 2, w.height / 4))
+        }
+    }
+
+    mutating func update(proposed p: CGPoint, move: CGVector) -> CGPoint? {
+        guard let w = window, w.width > 60, w.height > 60 else { reset(); return nil }
+        if let h = handle {
+            offset.dx += move.dx; offset.dy += move.dy
+            if hypot(offset.dx, offset.dy) > exitDistance { reset(); return nil }
+            return point(h, in: w)
+        }
+        var best: (Handle, CGFloat)?
+        for h in Handle.allCases {
+            let q = point(h, in: w)
+            let d = hypot(q.x - p.x, q.y - p.y)
+            if d <= catchRadius, best.map({ d < $0.1 }) ?? true { best = (h, d) }
+        }
+        if let s = skip {
+            let q = point(s, in: w)
+            if hypot(q.x - p.x, q.y - p.y) <= catchRadius { return nil }
+            skip = nil
+        }
+        guard let (h, _) = best else { return nil }
+        handle = h; offset = .zero
+        return point(h, in: w)
+    }
+}

@@ -353,7 +353,7 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
         }
         // Ímãs: Dock e a fileira debaixo do cursor (lista, abas, barra de ícones, barra de rolagem).
         if let a = air, a.snapEnabled, a.engine.engaged, frame.sample != nil {
-            snapProbe.maybeRead(cursor: a.engine.cursor, wantRow: a.wantsRow, at: time, replyQueue: frameQueue,
+            snapProbe.maybeRead(cursor: a.engine.cursor, wantRow: a.wantsRow, wantWindow: a.wantsWindow, at: time, replyQueue: frameQueue,
                                 dock: { [weak self] d in
                                     guard let self else { return }
                                     if let d { self.air?.setDock(d.items, vertical: d.vertical) } else { self.air?.setDock([], vertical: true) }
@@ -361,7 +361,8 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
                                 row: { [weak self] r in
                                     guard let self else { return }
                                     self.air?.setRow(r?.items ?? [], vertical: r?.vertical ?? true, track: r?.track ?? false, grid: r?.grid ?? false)
-                                })
+                                },
+                                window: { [weak self] w in self?.air?.setWindow(w) })
         }
 
         if now - lastStatusAt >= 0.25 {
