@@ -236,7 +236,7 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
         session.addInput(input)
         output.videoSettings = Self.visionSettings(device, maxWidth: mouse.visionMaxWidth)
         session.commitConfiguration()
-        applyFrameRate(device, want: Double(mouse.cameraFPS))
+        if !device.isInUseByAnotherApplication { applyFrameRate(device, want: Double(mouse.cameraFPS)) }   // chamada: formato intocado
         return true
     }
 
@@ -281,7 +281,7 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
             guard session.canAddOutput(output) else { session.commitConfiguration(); completion(false); return }
             session.addOutput(output)
             session.commitConfiguration()
-            applyFrameRate(device, want: Double(mouse.cameraFPS))
+            if !device.isInUseByAnotherApplication { applyFrameRate(device, want: Double(mouse.cameraFPS)) }   // chamada: formato intocado
             session.startRunning()
             completion(session.isRunning)
         }
