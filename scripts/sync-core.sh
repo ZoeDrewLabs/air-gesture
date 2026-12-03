@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 SRC="${1:?uso: $0 <pasta Services do N.O.A.H.>}"
 for f in AirGestureEngine CompoundGestureCore GestureDriveCore GestureDriveMouse GestureDriveDepth \
-         GestureNodeModel GestureNodeWeights GestureHandSimulator GestureZoomSimulator GestureZoomWeights GestureDockSnap GesturePresence; do
+         GestureNodeModel GestureNodeWeights GestureHandSimulator GestureZoomSimulator GestureZoomWeights GestureDockSnap GesturePresence GestureCameraChoice; do
     cp "$SRC/$f.swift" "Sources/AirGestureKit/Core/$f.swift"
     echo "copiado: $f.swift"
 done

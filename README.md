@@ -66,6 +66,12 @@ o cursor) e a mão rápida atravessa os ímãs sem prender.
 **Ímã na janela:** cada janela tem 9 ímãs: os 4 cantos e o meio de cada borda (pinçar e arrastar = redimensionar) e o
 meio da barra de título (pinçar e arrastar = mover a janela). Afastar a mão solta o ímã.
 
+**Câmera do iPhone pelo cabo:** com um iPhone ligado por **cabo USB**, o rastreamento passa para a câmera de
+Continuidade dele (perto/sem fio não conta). Se ele ficar 30 s sem ver mão nenhuma (deitado na mesa), volta para a câmera
+do Mac até o cabo sair e voltar. Para aceitar só um iPhone:
+`defaults write app.airgesture.AirGesture AirGestureIPhoneUDID <UDID>` e
+`defaults write app.airgesture.AirGesture AirGestureIPhoneModel <modelo, ex.: iPhone14,5>`.
+
 **Detector de presença:** 30 s sem ninguém na frente (rosto, tronco ou mão) = o rastreio da mão para e a câmera só
 confere presença 1×/s; depois de mais 2 min, ou com a tela dormindo/Mac bloqueado, a câmera fecha e abre 1,5 s a cada
 8 s para ver se você voltou. Duas conferências vendo alguém = a mão volta.

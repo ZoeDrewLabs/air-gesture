@@ -110,6 +110,8 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
         frameQueue.asyncAfter(deadline: .now() + presence.probeEvery) { [self] in
             guard gen == probeGen, feedOn, !screenAsleep, presence.level == .deep else { return }
             lastPresenceCheck = 0
+            lastCameraCheck = 0
+            cameraTick(ProcessInfo.processInfo.systemUptime)
             setSessionRunning(true)
             frameQueue.asyncAfter(deadline: .now() + presence.probeFor + 0.6) { [self] in
                 guard gen == probeGen, feedOn, presence.level == .deep else { return }
@@ -143,6 +145,9 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
     init(onStatus: @escaping @Sendable (AirStatus) -> Void) {
         self.onStatus = onStatus
         super.init()
+        // iPhone desconectado (cabo puxado): sem quadros não há conferência — confere na hora.
+        NotificationCenter.default.addObserver(forName: AVCaptureDevice.wasDisconnectedNotification, object: nil,
+                                               queue: nil) { [weak self] _ in self?.checkCameraNow() }
     }
 
     func apply(_ s: AirSettings) {
@@ -155,11 +160,92 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
         }
     }
 
-    /// Câmera embutida do Mac primeiro; senão uma externa; por último a padrão.
-    private static func pickDevice() -> AVCaptureDevice? {
+    /// Câmera embutida do Mac primeiro; senão uma externa; por último a padrão. Com `iPhone`: a câmera de Continuidade
+    /// do iPhone (só usada com o iPhone no cabo USB — `GestureCameraChooser`).
+    private static func pickDevice(iPhone: Bool = false) -> AVCaptureDevice? {
+        if iPhone { return continuityDevice() }
         let found = AVCaptureDevice.DiscoverySession(deviceTypes: [.builtInWideAngleCamera, .external],
                                                      mediaType: .video, position: .unspecified).devices
-        return found.first { $0.deviceType == .builtInWideAngleCamera } ?? found.first ?? AVCaptureDevice.default(for: .video)
+        if let d = found.first(where: { $0.deviceType == .builtInWideAngleCamera }) ?? found.first { return d }
+        // iPhone só pelo cabo (`cameraTick`): nunca uma câmera de Continuidade por aqui.
+        let d = AVCaptureDevice.default(for: .video)
+        return d?.deviceType == .continuityCamera ? nil : d
+    }
+
+    /// Preferências locais (defaults write app.airgesture.AirGesture …): `AirGestureIPhoneUDID` = só ESSE iPhone no cabo
+    /// conta; `AirGestureIPhoneModel` = só a câmera desse modelo (ex.: "iPhone14,5" = iPhone 13). Vazio = qualquer iPhone.
+    private static var iPhoneUDID: String { UserDefaults.standard.string(forKey: "AirGestureIPhoneUDID") ?? "" }
+    private static var iPhoneModel: String { UserDefaults.standard.string(forKey: "AirGestureIPhoneModel") ?? "" }
+
+    private static func continuityDevice() -> AVCaptureDevice? {
+        let model = iPhoneModel
+        return AVCaptureDevice.DiscoverySession(deviceTypes: [.continuityCamera], mediaType: .video, position: .unspecified)
+            .devices.first { $0.isConnected && (model.isEmpty || $0.modelID == model) }
+    }
+
+    private static func visionSettings(_ device: AVCaptureDevice, maxWidth: Int) -> [String: Any] {
+        var vs: [String: Any] = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange]
+        let dims = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
+        if dims.width > Int32(maxWidth), dims.width > 0, dims.height > 0 {
+            vs[kCVPixelBufferWidthKey as String] = maxWidth
+            vs[kCVPixelBufferHeightKey as String] = Int((Double(maxWidth) * Double(dims.height) / Double(dims.width) / 2).rounded()) * 2
+        }
+        return vs
+    }
+
+    // MARK: Câmera do iPhone pelo cabo (vindo do N.O.A.H., 02/12/2026): iPhone só no USB; 30 s sem mão nele = está na
+    // mesa → câmera do Mac, até o cabo sair e voltar. Decisão na fila do Vision; troca na fila de controle.
+    private var chooser = GestureCameraChooser()
+    private var lastCameraCheck: TimeInterval = 0
+    private var cameraSwitching = false
+
+    private func cameraTick(_ now: TimeInterval) {
+        guard !cameraSwitching, now - lastCameraCheck >= 3 else { return }
+        lastCameraCheck = now
+        let usb = IPhoneUSB.connected(serial: Self.iPhoneUDID)
+        let available = usb && Self.continuityDevice() != nil
+        guard let to = chooser.update(usb: usb, iPhoneAvailable: available, lastHand: lastHandAt, at: now) else { return }
+        cameraSwitching = true
+        let run = feedOn && !screenAsleep && presence.level != .deep
+        controlQueue.async { [self] in
+            let ok = replaceInput(iPhone: to == .iPhone)
+            if run, !session.isRunning, !session.inputs.isEmpty { session.startRunning() }
+            frameQueue.async { [self] in
+                cameraSwitching = false
+                if !ok, to == .iPhone { chooser.iPhoneFailed(at: ProcessInfo.processInfo.systemUptime) }
+                let t = ProcessInfo.processInfo.systemUptime
+                presence = PresenceGate(now: t)
+                lastHandAt = max(lastHandAt, t - 5)
+            }
+        }
+    }
+
+    private func replaceInput(iPhone: Bool) -> Bool {
+        guard let device = Self.pickDevice(iPhone: iPhone) else { return false }
+        if (session.inputs.first as? AVCaptureDeviceInput)?.device == device { return true }
+        guard let input = try? AVCaptureDeviceInput(device: device) else { return false }
+        restoreFormat()
+        session.beginConfiguration()
+        let old = session.inputs
+        for i in old { session.removeInput(i) }
+        guard session.canAddInput(input) else {
+            for i in old where session.canAddInput(i) { session.addInput(i) }
+            session.commitConfiguration()
+            return false
+        }
+        session.addInput(input)
+        output.videoSettings = Self.visionSettings(device, maxWidth: mouse.visionMaxWidth)
+        session.commitConfiguration()
+        applyFrameRate(device, want: Double(mouse.cameraFPS))
+        return true
+    }
+
+    private func checkCameraNow() {
+        frameQueue.async { [self] in
+            guard feedOn else { return }
+            lastCameraCheck = 0
+            cameraTick(ProcessInfo.processInfo.systemUptime)
+        }
     }
 
     /// Liga a câmera. `completion` recebe false se não deu (sem câmera / sem permissão).
@@ -172,8 +258,15 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
             watchScreen()
         }
         controlQueue.async { [self] in
-            guard let device = Self.pickDevice(), let input = try? AVCaptureDeviceInput(device: device) else {
+            let wantIPhone = IPhoneUSB.connected(serial: Self.iPhoneUDID)
+            guard let device = (wantIPhone ? Self.pickDevice(iPhone: true) : nil) ?? Self.pickDevice(),
+                  let input = try? AVCaptureDeviceInput(device: device) else {
                 completion(false); return
+            }
+            let onIPhone = device.deviceType == .continuityCamera
+            frameQueue.async { [self] in
+                let t = ProcessInfo.processInfo.systemUptime
+                chooser = GestureCameraChooser(); chooser.begin(onIPhone ? .iPhone : .mac, at: t); lastCameraCheck = t
             }
             session.beginConfiguration()
             for i in session.inputs { session.removeInput(i) }
@@ -183,14 +276,7 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
             if session.canSetSessionPreset(.high) { session.sessionPreset = .high }
             output.alwaysDiscardsLateVideoFrames = true
             // O Vision recebe no máximo 960 px de largura (mesma proporção): menos atraso.
-            var vs: [String: Any] = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange]
-            let dims = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
-            if dims.width > Int32(mouse.visionMaxWidth), dims.width > 0, dims.height > 0 {
-                let w = mouse.visionMaxWidth
-                vs[kCVPixelBufferWidthKey as String] = w
-                vs[kCVPixelBufferHeightKey as String] = Int((Double(w) * Double(dims.height) / Double(dims.width) / 2).rounded()) * 2
-            }
-            output.videoSettings = vs
+            output.videoSettings = Self.visionSettings(device, maxWidth: mouse.visionMaxWidth)
             output.setSampleBufferDelegate(self, queue: frameQueue)
             guard session.canAddOutput(output) else { session.commitConfiguration(); completion(false); return }
             session.addOutput(output)
@@ -263,6 +349,7 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
         let now = ProcessInfo.processInfo.systemUptime
         if lastFrame > 0 { fps += (1 / max(now - lastFrame, 0.004) - fps) * 0.05 }
         lastFrame = now
+        cameraTick(now)
         guard let pixels = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
 
         // Tempo da captura (relógio monotônico); quadro velho/fora de ordem é descartado.
