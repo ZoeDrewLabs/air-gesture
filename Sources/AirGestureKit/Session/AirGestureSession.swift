@@ -24,6 +24,12 @@ public enum AirOutput: Sendable, Equatable {
     case zoom(Bool)
     /// Pinça de 3 dedos (polegar + indicador + médio) = botão direito (abre os menus).
     case rightClick(CGPoint)
+    /// Pinça no CANTO da janela + arrastar = redimensionar (03/12/2026, vindo do N.O.A.H.): a janela que começou com o
+    /// quadro `start` vai para `frame` (coordenadas do Quartz). `left`/`top` = qual canto anda (o oposto fica parado).
+    /// Nenhum botão do mouse desce: o app aplica pela Acessibilidade.
+    case resizeWindow(start: CGRect, frame: CGRect, left: Bool, top: Bool)
+    /// Fim do redimensionar (pinça solta).
+    case resizeEnded
 }
 
 /// Estado para o menu (o que a mão está fazendo agora).
@@ -33,6 +39,7 @@ public enum AirActivity: String, Sendable, Equatable {
     case pointing = "Movendo o cursor"
     case pinching = "Pinça (clique)"
     case dragging = "Arrastando"
+    case resizing = "Redimensionando a janela"
     case scrolling = "Rolando"
     case zooming = "Zoom com as duas mãos"
     case away = "Ninguém na frente (câmera em espera)"
@@ -88,6 +95,13 @@ struct AirGestureSession: Sendable {
     private(set) var gridSnap = TargetGridSnap()
     /// Cantos, bordas e meio da barra de título da janela debaixo do cursor (redimensionar/arrastar pinçando).
     private(set) var windowSnap = WindowHandleSnap()
+    /// Pinça no canto da janela + arrastar = redimensionar direto (zona de 40 pt para dentro e 24 pt para fora, canto
+    /// oposto parado; `GestureDriveWindowResize.swift`). Fora do canto, a pinça arrasta como sempre.
+    var cornerResizeEnabled = VirtualMouseConfig().windowCornerResizeEnabled
+    /// Janela debaixo do cursor (para a zona do canto) e a pinça que fechou nela, ainda sem saber se é clique ou arrasto.
+    private var cornerWindow: CGRect?
+    private var cornerDown: (p: CGPoint, corner: WindowCorner, frame: CGRect)?
+    private(set) var resize: WindowResizeSession?
     /// Rolagem: ângulo parado = leitura; mão andando no mesmo sentido acelera (vindo do N.O.A.H., 02/12/2026).
     var scrollBoostEnabled = true
     private var scrollBoost = ScrollHandBoost()
@@ -142,7 +156,26 @@ struct AirGestureSession: Sendable {
     }
 
     /// Janela debaixo do cursor (quadro do CGWindowList; nil = nenhuma). Preso num canto, mantém a de antes.
-    mutating func setWindow(_ frame: CGRect?) { windowSnap.setWindow(frame) }
+    mutating func setWindow(_ frame: CGRect?) {
+        windowSnap.setWindow(frame)
+        if cornerDown == nil, resize == nil { cornerWindow = frame }
+    }
+    /// O app deve ler a janela debaixo do cursor para a zona do canto? (mesmo com os ímãs desligados)
+    var wantsCornerWindow: Bool { cornerResizeEnabled && cornerDown == nil && resize == nil && parked == nil }
+    /// Tamanho mínimo que o app dono da janela informou (o AX lê na primeira aplicação).
+    mutating func setResizeMinSize(_ size: CGSize) {
+        guard var r = resize else { return }
+        r.minSize = CGSize(width: max(size.width, 1), height: max(size.height, 1))
+        resize = r
+    }
+    /// Área onde a janela pode crescer: as telas juntas, sem a faixa da barra de menus no alto.
+    private var resizeBounds: CGRect {
+        var u = engine.layout.displays.reduce(CGRect.null) { $0.union($1) }
+        if u.isNull { return CGRect(x: -1e5, y: -1e5, width: 2e5, height: 2e5) }
+        u.origin.y += WindowResizeGeometry.menuBarHeight
+        u.size.height -= WindowResizeGeometry.menuBarHeight
+        return u
+    }
     var wantsWindow: Bool { snapEnabled && windowSnap.handle == nil && parked == nil }
 
     /// O app deve ler a fileira debaixo do cursor? (com o ímã solto e sem rolar)
@@ -310,16 +343,43 @@ struct AirGestureSession: Sendable {
                 if rightPending { continue }
                 dockSnap.reset(); buttonSnap.reset(); uiSnap.reset(); gridSnap.reset(); windowSnap.reset(); snapShown = nil
                 let q = brakeMove(p)
+                // Pinça fechada no canto da janela e arrastada: redimensiona (o cursor anda sem botão apertado).
+                if resize == nil, let d = cornerDown {
+                    resize = WindowResizeSession(corner: d.corner, startFrame: d.frame, startCursor: d.p)
+                }
+                if let r = resize {
+                    emit(.move(q)); recentPosts.append((t, q))
+                    emit(.resizeWindow(start: r.startFrame, frame: r.frame(for: q, bounds: resizeBounds),
+                                       left: r.corner.isLeft, top: r.corner.isTop))
+                    continue
+                }
                 emit(.leftDragged(q)); recentPosts.append((t, q))
             case .leftDown(let p):
                 out = p
                 if tripleRightClick, t - tripleSeenAt < 0.1 { rightPending = true; continue }
                 downClicks = clicks.next(at: p, time: t)
                 learn(.singlePointer, raw)
+                // No canto de uma janela: segura o botão até saber se é clique (solta parado) ou redimensionar (arrasta).
+                if cornerResizeEnabled, let w = cornerWindow, let corner = WindowResizeGeometry.corner(at: p, in: w) {
+                    cornerDown = (p, corner, w); resize = nil
+                    continue
+                }
                 emit(.leftDown(p, clicks: downClicks)); recentPosts.append((t, p))
             case .leftUp(let p):
                 out = p
                 if rightPending { rightPending = false; emit(.rightClick(p)); recentPosts.append((t, p)); continue }
+                if let r = resize {
+                    emit(.resizeWindow(start: r.startFrame, frame: r.frame(for: p, bounds: resizeBounds),
+                                       left: r.corner.isLeft, top: r.corner.isTop))
+                    emit(.resizeEnded)
+                    resize = nil; cornerDown = nil; cornerWindow = nil   // o quadro mudou: a próxima leitura traz o novo
+                    continue
+                }
+                if let d = cornerDown {
+                    // Pinça no canto sem arrastar = clique comum no ponto da pinça.
+                    cornerDown = nil
+                    emit(.leftDown(d.p, clicks: downClicks)); recentPosts.append((t, d.p))
+                }
                 emit(.leftUp(p, clicks: downClicks)); recentPosts.append((t, p))
             case .compound(let id):
                 if id == CompoundGestureDefinition.minimizeToDock.id, minimizeEnabled, t - lastMinimizeAt > 1.5 {
@@ -328,6 +388,11 @@ struct AirGestureSession: Sendable {
             }
         }
         if braked, parked == nil { engine.follow(out) }
+        // Pinça acabou sem leftUp (não deveria): não deixa o redimensionar pendurado.
+        if engine.phase != .pressed, engine.phase != .dragging, resize != nil || cornerDown != nil {
+            if resize != nil { emit(.resizeEnded) }
+            resize = nil; cornerDown = nil; cornerWindow = nil
+        }
         cursorVelocity = isScrolling ? .zero : CGVector(dx: (out.x - before.x) / dt, dy: (out.y - before.y) / dt)
         if let p = parked {
             if let px = scrollPx, engine.phase == .idle {
@@ -349,7 +414,7 @@ struct AirGestureSession: Sendable {
             if parked != nil { return .scrolling }
             switch engine.phase {
             case .pressed: return .pinching
-            case .dragging: return .dragging
+            case .dragging: return resize != nil ? .resizing : .dragging
             default: return .pointing
             }
         }()

@@ -69,6 +69,11 @@ o cursor) e a mão rápida atravessa os ímãs sem prender.
 **Ímã na janela:** cada janela tem 9 ímãs: os 4 cantos e o meio de cada borda (pinçar e arrastar = redimensionar) e o
 meio da barra de título (pinçar e arrastar = mover a janela). Afastar a mão solta o ímã.
 
+**Redimensionar pelo canto:** pinçar perto de um canto da janela (até 40 pt para dentro ou 24 pt para fora dele) e
+arrastar muda o tamanho da janela direto, pela Acessibilidade, com o canto oposto parado no lugar — não precisa acertar
+a borda exata. Pinçar e soltar sem arrastar continua sendo um clique. Para desligar:
+`defaults write app.airgesture.AirGesture NOAHGestureWindowCornerResize -bool NO` e desligar/ligar o Air Gesture.
+
 **Câmera do iPhone pelo cabo:** com um iPhone ligado por **cabo USB**, o rastreamento passa para a câmera de
 Continuidade dele (perto/sem fio não conta). Se ele ficar 30 s sem ver mão nenhuma (deitado na mesa), volta para a câmera
 do Mac até o cabo sair e voltar. Para aceitar só um iPhone:

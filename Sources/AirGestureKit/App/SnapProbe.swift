@@ -283,7 +283,8 @@ final class SnapProbe: @unchecked Sendable {
     func maybeRead(cursor c: CGPoint, wantRow: Bool, wantWindow: Bool = false, at t: TimeInterval, replyQueue: DispatchQueue,
                    dock: @escaping @Sendable ((items: [CGRect], titles: [String], vertical: Bool)?) -> Void,
                    row: @escaping @Sendable (UIRowLocator.Row?) -> Void,
-                   window: @escaping @Sendable (CGRect?) -> Void = { _ in }) {
+                   window: @escaping @Sendable (CGRect?) -> Void = { _ in },
+                   windowHit: @escaping @Sendable (ResizableWindowHit?) -> Void = { _ in }) {
         guard !busy else { return }
         let readDock = t - lastDock > 3
         let readRow = wantRow && t - lastRow > 0.3
@@ -296,12 +297,14 @@ final class SnapProbe: @unchecked Sendable {
         queue.async { [self] in
             let d = readDock ? DockItemsLocator.read() : nil
             let r = readRow && !TargetProbe.ownWindowUnder(c) ? UIRowLocator.row(at: c) : nil
-            let w = readWindow ? WindowFrameLocator.frame(at: c) : nil
+            // Uma leitura do CGWindowList só: o quadro (ímã) e o dono (redimensionar pelo canto, 03/12/2026).
+            let hit = readWindow ? WindowFrameLocator.lookup(at: c) : nil
+            let w = hit.flatMap { $0.isOwn ? nil : $0.frame }
             replyQueue.async { [self] in
                 busy = false
                 if readDock { dock(d) }
                 if readRow { row(r) }
-                if readWindow { window(w) }
+                if readWindow { window(w); windowHit(hit) }
             }
         }
     }

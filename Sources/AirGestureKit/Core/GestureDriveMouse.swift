@@ -88,6 +88,8 @@ struct VirtualMouseConfig: Sendable {
     var cursorGain: CGFloat = 700
     /// Perto dos botões da janela, a pinça escolhe o botão pelo dedo (`NOAHGestureWindowButtons = NO` desliga).
     var windowButtonsEnabled = true
+    /// Pinça no canto da janela + arrastar = redimensionar (03/12/2026; `NOAHGestureWindowCornerResize = NO` desliga).
+    var windowCornerResizeEnabled = true
     /// 02/12/2026, 100 mil alcances simulados: corte 0,6 → 1,40 Hz (menos atraso) e beta 0,012 → 0,0084 (o tremor da
     /// leitura não abre o filtro à toa) — tremor parado 2,7 → 1,9 pt.
     /// Beta 0,0084 → 0,015 (02/12/2026, pedido dela com a curva balística: resposta imediata na arrancada rápida; o
@@ -377,6 +379,7 @@ struct VirtualMouseConfig: Sendable {
         if let g = d.object(forKey: "NOAHGestureGain") as? Double, g >= 300, g <= 2000 { c.cursorGain = CGFloat(g) }
         if let r = d.object(forKey: "NOAHGestureDwellRadius") as? Double, r >= 6, r <= 40 { c.dwellRadius = CGFloat(r) }
         if let w = d.object(forKey: "NOAHGestureWindowButtons") as? Bool { c.windowButtonsEnabled = w }
+        if let w = d.object(forKey: "NOAHGestureWindowCornerResize") as? Bool { c.windowCornerResizeEnabled = w }
         if d.bool(forKey: "NOAHGestureDwellAnywhere") { c.dwellOnlyClickable = false }
         if let s = d.object(forKey: "NOAHGestureCircleDownSign") as? Int, s != 0 { c.circleDownSign = s > 0 ? 1 : -1 }
         if let v = d.object(forKey: "NOAHGestureMinCutoff") as? Double, v >= 0.1, v <= 3 { c.filterMinCutoff = v }

@@ -42,6 +42,8 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
     private var handLock = HandLock()
     private let probe = TargetProbe()
     private let snapProbe = SnapProbe()
+    /// Pinça no canto da janela + arrastar = redimensionar pelo AX (fila própria; 03/12/2026).
+    private let resizer = WindowResizeDriver()
     private var air: AirGestureSession?
     private var settings = AirSettings()
     private var lastEmittedTime: TimeInterval = -.infinity
@@ -367,6 +369,7 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
                                           doubleClickInterval: doubleClickInterval)
                 a.scrollEnabled = settings.scrollEnabled
                 a.minimizeEnabled = settings.minimizeEnabled
+                a.cornerResizeEnabled = VirtualMouseConfig.fromDefaults().windowCornerResizeEnabled
                 a.brakeEnabled = settings.targetBrake
                 a.mainHand = settings.mainHand
                 air = a
@@ -427,7 +430,15 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
         }
 
         let cursorNow = Self.systemCursor()
-        air?.step(frame, systemCursor: cursorNow) { EventPoster.post($0) }
+        air?.step(frame, systemCursor: cursorNow) { o in
+            switch o {
+            case .resizeWindow, .resizeEnded:
+                resizer.onMinSize = { [weak self] size in self?.air?.setResizeMinSize(size) }
+                resizer.handle(o, replyQueue: frameQueue)
+            default:
+                EventPoster.post(o)
+            }
+        }
 
         // Freio perto de alvo: o que há debaixo (e um pouco à frente) do cursor, lido pela Acessibilidade.
         if settings.targetBrake, let a = air, a.engine.engaged, frame.sample != nil {
@@ -442,8 +453,10 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
             }
         }
         // Ímãs: Dock e a fileira debaixo do cursor (lista, abas, barra de ícones, barra de rolagem).
-        if let a = air, a.snapEnabled, a.engine.engaged, frame.sample != nil {
-            snapProbe.maybeRead(cursor: a.engine.cursor, wantRow: a.wantsRow, wantWindow: a.wantsWindow, at: time, replyQueue: frameQueue,
+        // A janela também serve à zona do canto (redimensionar pela pinça), mesmo com os ímãs desligados.
+        if let a = air, a.snapEnabled || a.cornerResizeEnabled, a.engine.engaged, frame.sample != nil {
+            snapProbe.maybeRead(cursor: a.engine.cursor, wantRow: a.wantsRow, wantWindow: a.wantsWindow || a.wantsCornerWindow,
+                                at: time, replyQueue: frameQueue,
                                 dock: { [weak self] d in
                                     guard let self else { return }
                                     if let d { self.air?.setDock(d.items, vertical: d.vertical) } else { self.air?.setDock([], vertical: true) }
@@ -452,7 +465,8 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
                                     guard let self else { return }
                                     self.air?.setRow(r?.items ?? [], vertical: r?.vertical ?? true, track: r?.track ?? false, grid: r?.grid ?? false)
                                 },
-                                window: { [weak self] w in self?.air?.setWindow(w) })
+                                window: { [weak self] w in self?.air?.setWindow(w) },
+                                windowHit: { [weak self] h in self?.resizer.lastHit = h })
         }
 
         if now - lastStatusAt >= 0.25 {
@@ -518,6 +532,8 @@ enum EventPoster {
                 for type in [CGEventType.rightMouseDown, .rightMouseUp] {
                     events.append(CGEvent(mouseEventSource: src, mouseType: type, mouseCursorPosition: p, mouseButton: .right))
                 }
+            case .resizeWindow, .resizeEnded:
+                break   // aplicado pelo `WindowResizeDriver` (Acessibilidade), não por evento
             case .minimizeWindow:
                 for down in [true, false] {
                     let e = CGEvent(keyboardEventSource: src, virtualKey: 46, keyDown: down)   // ⌘M
