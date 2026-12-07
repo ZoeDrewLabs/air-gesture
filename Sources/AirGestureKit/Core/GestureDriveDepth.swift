@@ -21,7 +21,6 @@ struct DepthGestureDetector: Sendable {
     var fistCooldown: TimeInterval = 1.5
 
     private var hold: Hold = .none
-    private var holdSince: TimeInterval?
     /// Janela DESLIZANTE de `window` s: compara o agora com o maior/menor tamanho dela (movimento lento ou que começa
     /// atrasado não se perde, como aconteceria com uma referência fixa).
     private var samples: [(t: TimeInterval, size: CGFloat, center: CGPoint)] = []
@@ -32,12 +31,12 @@ struct DepthGestureDetector: Sendable {
 
     init() {}
 
-    mutating func reset() { hold = .none; holdSince = nil; samples.removeAll(); streak = 0; streakDir = 0; history.removeAll() }
+    mutating func reset() { hold = .none; samples.removeAll(); streak = 0; streakDir = 0; history.removeAll() }
 
     /// `palm` = tamanho da palma no quadro; `center` = centro da palma (0…1 da imagem).
     mutating func update(hold h: Hold, palm: CGFloat?, center: CGPoint?, at t: TimeInterval) -> Event? {
         guard h != .none, let palm, palm > 0.01, let center else { reset(); return nil }
-        if h != hold { reset(); hold = h; holdSince = t }
+        if h != hold { reset(); hold = h }
         // Mediana de 3 quadros: um quadro com a palma mal lida não conta.
         history.append(palm); if history.count > 3 { history.removeFirst() }
         let size = history.sorted()[history.count / 2]

@@ -46,35 +46,6 @@ protocol CursorEventSink: Sendable {
     func send(_ event: CursorEvent)
 }
 
-/// Posta os eventos no Quartz numa fila serial PRÓPRIA (fora da MainActor; a ordem dos eventos é mantida).
-/// O `CGEvent` é criado dentro da fila: só valores `Sendable` atravessam a fronteira.
-final class QuartzCursorEventSink: CursorEventSink {
-    private let queue: DispatchQueue
-    private let marker: Int64
-
-    init(marker: Int64, label: String = "noah.airgestures.quartz") {
-        self.marker = marker
-        self.queue = DispatchQueue(label: label, qos: .userInteractive)
-    }
-
-    func send(_ event: CursorEvent) {
-        let marker = self.marker
-        queue.async {
-            let type: CGEventType, p: CGPoint
-            switch event {
-            case .move(let q): type = .mouseMoved; p = q
-            case .leftDown(let q): type = .leftMouseDown; p = q
-            case .leftDragged(let q): type = .leftMouseDragged; p = q
-            case .leftUp(let q): type = .leftMouseUp; p = q
-            case .compound: return   // ação do app, não é evento de mouse
-            }
-            guard let e = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: p, mouseButton: .left) else { return }
-            e.setIntegerValueField(.eventSourceUserData, value: marker)
-            e.post(tap: .cghidEventTap)
-        }
-    }
-}
-
 /// Liga fonte → núcleo → destino FORA da MainActor: cada quadro entra numa fila serial própria (um de cada vez, na
 /// ordem de chegada); o estado do núcleo fica num `Mutex` (leitura segura de qualquer thread para o inspetor).
 final class AirGestureDriver: Sendable {

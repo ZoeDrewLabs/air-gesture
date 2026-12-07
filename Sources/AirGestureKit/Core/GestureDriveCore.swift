@@ -183,7 +183,11 @@ enum HandGestureClassifier {
 
     static func classify(_ s: HandSample) -> HandPose {
         guard let f = fingers(s) else { return .other }
-        let tucked = thumbTucked(s) ?? false
+        return pose(f, thumbTucked: thumbTucked(s) ?? false)
+    }
+
+    /// Regra única dedos → pose (a mesma do simulador, `simplePose`).
+    static func pose(_ f: FingerStates, thumbTucked tucked: Bool) -> HandPose {
         if f.index && f.middle && f.ring && f.little {
             if f.thumb && !tucked { return .openPalm5 }
             if tucked { return .fourFingersTrackpad }

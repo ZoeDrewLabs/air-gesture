@@ -346,16 +346,7 @@ func mlpProb(_ m: NodeMLP, _ x: [Double]) -> Double { 1 / (1 + exp(-m.z(x))) }
 
 func simplePose(_ f: FingerStates?, thumbTucked: Bool?) -> HandPose {
     guard let f else { return .other }
-    let tucked = thumbTucked ?? false
-    if f.index && f.middle && f.ring && f.little {
-        if f.thumb && !tucked { return .openPalm5 }
-        if tucked { return .fourFingersTrackpad }
-        return .other
-    }
-    if !f.index && !f.middle && !f.ring && !f.little && !f.thumb { return .fist }
-    if f.index && f.middle && !f.ring && !f.little { return .twoFingersScroll }
-    if f.index && !f.middle && !f.ring && !f.little { return .singlePointer }
-    return .other
+    return HandGestureClassifier.pose(f, thumbTucked: thumbTucked ?? false)
 }
 
 /// Leitura pelo modelo treinado (`models`), sem o ajuste do dia a dia.

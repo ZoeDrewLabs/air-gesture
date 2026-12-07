@@ -254,8 +254,6 @@ final class NodeLearner: @unchecked Sendable {
     }
 
     var examplesLearned: Int { lock.lock(); defer { lock.unlock() }; return learned }
-    var intentExamplesCount: Int { lock.lock(); defer { lock.unlock() }; return intentLearned }
-    var retrainCount: Int { lock.lock(); defer { lock.unlock() }; return retrains }
 
     func fingerModel(_ f: Finger) -> NodeLogistic {
         lock.lock(); defer { lock.unlock() }
