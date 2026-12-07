@@ -16,6 +16,9 @@ public struct AirSettings: Sendable, Equatable {
     public var minimizeEnabled = true
     /// Cursor mais devagar perto de botões, campos, abas, botões da janela e dentro de caixas de diálogo.
     public var targetBrake = true
+    /// "Modo econômico (MacBook Air)" (Fase 6, 07/12/2026; padrão LIGADO): fps adaptativo 60/30/15 com histerese,
+    /// recorte em volta da mão travada, 1 mão por quadro (varredura de 2 mãos 1×/s) e teto pelo calor / Pouca Energia.
+    public var economyMode = true
     public init() {}
 }
 
@@ -25,6 +28,10 @@ public struct AirStatus: Sendable, Equatable {
     public var activity: AirActivity = .noHand
     public var fps: Double = 0
     public var hand: Int?   // 1 direita, -1 esquerda, 0 desconhecida, nil ninguém
+    /// Taxa que o Vision está lendo agora (modo econômico; 0 = não informado).
+    public var visionFPS: Int = 0
+    /// Calor / Pouca Energia estão segurando a taxa.
+    public var throttled = false
 }
 
 final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
@@ -38,6 +45,11 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
         r.maximumHandCount = 2
         return r
     }()
+    // MARK: Motor leve (Fase 6) — só na `frameQueue`. Ver `LightEngine.swift`.
+    private var light = LightEngine()
+    private var thermalCap = 60
+    private var thermalCheckedAt: TimeInterval = -.infinity
+    private var deviceFPS = 0
     private let mouse = VirtualMouseConfig()
     private var handLock = HandLock()
     private let probe = TargetProbe()
@@ -155,6 +167,7 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
     func apply(_ s: AirSettings) {
         frameQueue.async { [self] in
             settings = s
+            if light.enabled != s.economyMode { light.reset(); light.enabled = s.economyMode; request.regionOfInterest = HandRegion.full }
             air?.scrollEnabled = s.scrollEnabled
             air?.minimizeEnabled = s.minimizeEnabled
             air?.brakeEnabled = s.targetBrake
@@ -215,6 +228,7 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
             if run, !session.isRunning, !session.inputs.isEmpty { session.startRunning() }
             frameQueue.async { [self] in
                 cameraSwitching = false
+                deviceFPS = mouse.cameraFPS   // `replaceInput` pôs a câmera nova na taxa cheia
                 if !ok, to == .iPhone { chooser.iPhoneFailed(at: ProcessInfo.processInfo.systemUptime) }
                 let t = ProcessInfo.processInfo.systemUptime
                 presence = PresenceGate(now: t)
@@ -256,6 +270,8 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
         frameQueue.async { [self] in
             self.doubleClickInterval = doubleClickInterval
             air = nil; handLock.reset(); lastEmittedTime = -.infinity; lastFrame = 0; fps = 0
+            light.reset(); light.enabled = settings.economyMode; thermalCheckedAt = -.infinity
+            deviceFPS = mouse.cameraFPS; request.regionOfInterest = HandRegion.full
             let now = ProcessInfo.processInfo.systemUptime
             presence = PresenceGate(now: now); lastHandAt = now; feedOn = true; probeGen &+= 1
             watchScreen()
@@ -378,7 +394,27 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
             }
         }
 
+        // Motor leve (modo econômico): teto pelo calor/Pouca Energia (lido a cada 2 s), taxa adaptativa e recorte.
+        if now - thermalCheckedAt >= 2 {
+            thermalCheckedAt = now
+            let pi = ProcessInfo.processInfo
+            thermalCap = ThermalGovernor.cap(thermal: ThermalLevel(pi.thermalState), lowPower: pi.isLowPowerModeEnabled,
+                                            economy: light.enabled)
+        }
+        let demand: FrameDemand = (air?.engine.engaged ?? false) || (air?.busy ?? false) ? .active
+            : (now - lastHandAt < 1 ? .watching : .idle)
+        let plan = light.plan(at: now, demand: demand, cap: thermalCap)
+        // Câmera a 30 quando o Vision lê ≤ 30 (menos trabalho no sensor/ISP); volta a 60 na hora.
+        let wantDevice = plan.fps >= 60 ? mouse.cameraFPS : min(30, mouse.cameraFPS)
+        if wantDevice != deviceFPS { deviceFPS = wantDevice; setDeviceRate(wantDevice) }
+        guard plan.process else { emitStatus(now, plan: plan); return }
+        request.maximumHandCount = plan.maxHands
+        request.regionOfInterest = plan.region
+        let toImage: (CGPoint) -> CGPoint = { [unowned self] p in light.toImage(p, plan: plan) }
+
         var frame = AirHandFrame(time: time, sample: nil, confidence: 0)
+        var controlled: [CGPoint]?
+        var handsSeen = 0
         let handler = VNImageRequestHandler(cvPixelBuffer: pixels, orientation: .up, options: [:])
         // Presença: ninguém na frente = o Vision das mãos não roda (só rosto + tronco 1×/s).
         if !presence.tracksHands {
@@ -392,6 +428,7 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
         }
         if (try? handler.perform([request])) != nil {
             let hands = (request.results ?? []).filter { $0.confidence > mouse.observationMinConfidence }
+            handsSeen = hands.count
             if !hands.isEmpty { lastHandAt = now; _ = presence.observe(person: true, at: now) }
             else if now - lastHandAt > 5, now - lastPresenceCheck >= presence.presentCheckEvery {
                 lastPresenceCheck = now
@@ -401,8 +438,9 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
                 let side = o.chirality == .right ? 1 : (o.chirality == .left ? -1 : 0)
                 let w = try? o.recognizedPoint(.wrist), m = try? o.recognizedPoint(.middleMCP)
                 let both = (w.map { $0.confidence > 0.15 } ?? false) && (m.map { $0.confidence > 0.15 } ?? false)
-                let c: CGPoint? = both ? CGPoint(x: ((w?.location.x ?? 0) + (m?.location.x ?? 0)) / 2,
-                                                 y: ((w?.location.y ?? 0) + (m?.location.y ?? 0)) / 2) : nil
+                // Pulso primeiro: é ele que decide se os pontos do recorte vêm relativos à região (`RegionCoordinateProbe`).
+                let wl = both ? toImage(w?.location ?? .zero) : .zero, ml = both ? toImage(m?.location ?? .zero) : .zero
+                let c: CGPoint? = both ? CGPoint(x: (wl.x + ml.x) / 2, y: (wl.y + ml.y) / 2) : nil
                 return HandLock.Candidate(chirality: side, palmY: c?.y, palm: c)
             }
             handLock.primary = settings.mainHand
@@ -410,8 +448,9 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
                let raw = try? hands[pick].recognizedPoints(.all) {
                 var pts: [HandJoint: CGPoint] = [:]
                 for (name, joint) in Self.jointMap {
-                    if let p = raw[name], p.confidence > mouse.jointMinConfidence { pts[joint] = p.location }
+                    if let p = raw[name], p.confidence > mouse.jointMinConfidence { pts[joint] = toImage(p.location) }
                 }
+                controlled = Array(pts.values)
                 var s = HandSample(points: pts, time: time)
                 s.confidence = hands[pick].confidence
                 s.hand = handLock.controlID ?? 0
@@ -421,13 +460,14 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
                    let rawO = try? hands[o].recognizedPoints(.all) {
                     var op: [HandJoint: CGPoint] = [:]
                     for (name, joint) in Self.jointMap {
-                        if let p = rawO[name], p.confidence > mouse.jointMinConfidence { op[joint] = p.location }
+                        if let p = rawO[name], p.confidence > mouse.jointMinConfidence { op[joint] = toImage(p.location) }
                     }
                     if op.count >= 15 { s.support = op }
                 }
                 frame = AirHandFrame(time: time, sample: s, confidence: s.confidence)
             }
         }
+        light.observed(plan, hands: handsSeen, controlled: controlled, wrist: frame.sample?.points[.wrist], at: now)
 
         let cursorNow = Self.systemCursor()
         air?.step(frame, systemCursor: cursorNow) { o in
@@ -435,6 +475,9 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
             case .resizeWindow, .resizeEnded:
                 resizer.onMinSize = { [weak self] size in self?.air?.setResizeMinSize(size) }
                 resizer.handle(o, replyQueue: frameQueue)
+            case .scroll:
+                snapProbe.invalidate()   // a fileira debaixo do cursor andou: a leitura guardada não vale mais
+                EventPoster.post(o)
             default:
                 EventPoster.post(o)
             }
@@ -469,12 +512,32 @@ final class HandCamera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, 
                                 windowHit: { [weak self] h in self?.resizer.lastHit = h })
         }
 
-        if now - lastStatusAt >= 0.25 {
-            lastStatusAt = now
-            let st = AirStatus(running: true, activity: air?.activity ?? .noHand, fps: fps,
-                               hand: handLock.controlID == nil ? nil : handLock.locked)
-            lastStatus = st
-            onStatus(st)
+        emitStatus(now, plan: plan)
+    }
+
+    private func emitStatus(_ now: TimeInterval, plan: LightPlan) {
+        guard now - lastStatusAt >= 0.25 else { return }
+        lastStatusAt = now
+        var st = AirStatus(running: true, activity: air?.activity ?? .noHand, fps: fps,
+                           hand: handLock.controlID == nil ? nil : handLock.locked)
+        if light.enabled { st.visionFPS = plan.fps; st.throttled = thermalCap < AdaptiveFrameRate.tiers.last! }
+        lastStatus = st
+        onStatus(st)
+    }
+
+    /// Modo econômico: muda só a taxa da câmera (o formato escolhido por `applyFrameRate` fica), se ele aceitar.
+    private func setDeviceRate(_ want: Int) {
+        controlQueue.async { [self] in
+            guard savedFormat != nil, let device = (session.inputs.first as? AVCaptureDeviceInput)?.device,
+                  !device.isInUseByAnotherApplication,
+                  device.activeFormat.videoSupportedFrameRateRanges.contains(where: {
+                      $0.minFrameRate <= Double(want) + 0.5 && $0.maxFrameRate >= Double(want) - 0.5
+                  }),
+                  (try? device.lockForConfiguration()) != nil else { return }
+            let d = CMTime(value: 1, timescale: CMTimeScale(want))
+            device.activeVideoMinFrameDuration = d
+            device.activeVideoMaxFrameDuration = d
+            device.unlockForConfiguration()
         }
     }
 

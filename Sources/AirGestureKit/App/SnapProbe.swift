@@ -12,7 +12,7 @@ enum DockItemsLocator {
     static func read() -> (items: [CGRect], titles: [String], vertical: Bool)? {
         guard let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first else { return nil }
         let app = AXUIElementCreateApplication(dock.processIdentifier)
-        AXUIElementSetMessagingTimeout(app, 0.25)
+        AXUIElementSetMessagingTimeout(app, SnapProbe.globalTimeout)
         func children(_ e: AXUIElement) -> [AXUIElement] {
             var v: CFTypeRef?
             guard AXUIElementCopyAttributeValue(e, kAXChildrenAttribute as CFString, &v) == .success, let a = v as? [AXUIElement] else { return [] }
@@ -78,11 +78,14 @@ enum UIRowLocator {
         let me = getpid()
         do {
             let system = AXUIElementCreateSystemWide()
+            // Teto GLOBAL (vale para todo elemento sem teto próprio: filhos, pais, primos). O mesmo do `TargetProbe`,
+            // senão o padrão do sistema é ~6 s e um app travado prende a fila dos ímãs.
+            AXUIElementSetMessagingTimeout(system, SnapProbe.globalTimeout)
             var hit: AXUIElement?
             guard AXUIElementCopyElementAtPosition(system, Float(p.x), Float(p.y), &hit) == .success, var el = hit else { return nil }
             var pid: pid_t = 0
             if AXUIElementGetPid(el, &pid) == .success, pid == me { return nil }
-            AXUIElementSetMessagingTimeout(el, 0.2)
+            AXUIElementSetMessagingTimeout(el, SnapProbe.elementTimeout)
             func attr(_ e: AXUIElement, _ a: String) -> String {
                 var v: CFTypeRef?
                 return AXUIElementCopyAttributeValue(e, a as CFString, &v) == .success ? (v as? String ?? "") : ""
@@ -271,14 +274,115 @@ enum WindowFrameLocator {
     }
 }
 
-/// Lê o Dock (a cada 3 s) e a fileira debaixo do cursor e a janela (~3×/s) numa fila própria e entrega na fila de quem chama.
+// MARK: - Fonte dos alvos (ponto de extensão da Fase 3)
+
+/// De onde os ímãs leem Dock, fileira e janela. Hoje: Acessibilidade + CGWindowList (`AXSnapTargetSource`).
+/// FASE 3 (mapa de alvos do N.O.A.H.): quando o mapa existir, ele entra aqui como outra fonte (ex.: um
+/// `TargetMapSnapSource` que responde do mapa já montado e só cai no AX quando o mapa não cobre o ponto) e é passado no
+/// `SnapProbe(source:)` — o `HandCamera` e a sessão não mudam. As chamadas rodam na fila `.utility` do `SnapProbe`.
+/// Regra: SÓ LEITURA. Nunca escrever atributos (nada de `AXEnhancedUserInterface`, que muda o app alheio e deixa o
+/// Chrome/Electron lento), nunca executar ações.
+protocol SnapTargetSource: Sendable {
+    func dock() -> (items: [CGRect], titles: [String], vertical: Bool)?
+    func row(at p: CGPoint) -> UIRowLocator.Row?
+    func window(at p: CGPoint) -> ResizableWindowHit?
+}
+
+/// Fonte padrão: leitura direta pela Acessibilidade (Dock, fileira) e pelo CGWindowList (janela).
+struct AXSnapTargetSource: SnapTargetSource {
+    func dock() -> (items: [CGRect], titles: [String], vertical: Bool)? { DockItemsLocator.read() }
+    func row(at p: CGPoint) -> UIRowLocator.Row? { TargetProbe.ownWindowUnder(p) ? nil : UIRowLocator.row(at: p) }
+    func window(at p: CGPoint) -> ResizableWindowHit? { WindowFrameLocator.lookup(at: p) }
+}
+
+// MARK: - Cache das leituras (puro: testável sem AX)
+
+/// Guarda a última fileira e a última janela lidas e diz quando dá para reaproveitar em vez de perguntar ao AX de novo:
+/// cursor ainda dentro da área da fileira lida (e ela é recente) = mesma fileira; leitura lenta (app travado) = pausa
+/// as leituras de fileira por um tempo. Rolagem (`invalidate`) joga a fileira fora.
+struct SnapReadCache: Sendable {
+    /// Intervalo mínimo entre leituras de verdade (limite de taxa).
+    var minInterval: TimeInterval = 0.3
+    /// Validade da fileira guardada com o cursor dentro dela.
+    var rowTTL: TimeInterval = 1.2
+    /// Validade da janela guardada com o cursor longe das bordas.
+    var windowTTL: TimeInterval = 1.0
+    /// Folga em volta dos itens da fileira (pt) para ainda contar como "dentro".
+    var rowSlack: CGFloat = 8
+    /// Longe das bordas da janela (pt): perto delas (cantos, redimensionar) lê sempre de novo.
+    var windowEdge: CGFloat = 40
+    /// Leitura acima disto = app lento: fileira em pausa por `backoff`.
+    var slowRead: TimeInterval = 0.25
+    var backoff: TimeInterval = 2
+
+    private(set) var row: UIRowLocator.Row?
+    private(set) var rowArea: CGRect?
+    private(set) var rowAt: TimeInterval = -.infinity
+    private(set) var rowTriedAt: TimeInterval = -.infinity
+    private(set) var window: ResizableWindowHit?
+    private(set) var windowAt: TimeInterval = -.infinity
+    private(set) var windowTriedAt: TimeInterval = -.infinity
+    private(set) var pausedUntil: TimeInterval = -.infinity
+
+    enum Decision: Equatable { case skip, cached, read }
+
+    func rowDecision(at c: CGPoint, t: TimeInterval) -> Decision {
+        if let area = rowArea, row != nil, t - rowAt <= rowTTL, area.contains(c) { return .cached }
+        if t < pausedUntil || t - rowTriedAt < minInterval { return .skip }
+        return .read
+    }
+
+    func windowDecision(at c: CGPoint, t: TimeInterval) -> Decision {
+        if let w = window, t - windowAt <= windowTTL, w.frame.insetBy(dx: windowEdge, dy: windowEdge).contains(c) { return .cached }
+        if t - windowTriedAt < minInterval { return .skip }
+        return .read
+    }
+
+    mutating func rowRequested(at t: TimeInterval) { rowTriedAt = t }
+    mutating func windowRequested(at t: TimeInterval) { windowTriedAt = t }
+
+    mutating func storeRow(_ r: UIRowLocator.Row?, at t: TimeInterval, took: TimeInterval) {
+        row = r
+        rowAt = t
+        rowArea = r.flatMap { r in
+            r.items.reduce(CGRect.null) { $0.union($1) }.insetBy(dx: -rowSlack, dy: -rowSlack)
+        }
+        if took > slowRead { pausedUntil = t + backoff }
+    }
+
+    mutating func storeWindow(_ w: ResizableWindowHit?, at t: TimeInterval) {
+        window = w
+        windowAt = t
+    }
+
+    /// Rolou / mudou de app: as posições guardadas não valem mais.
+    mutating func invalidate() {
+        row = nil; rowArea = nil; rowAt = -.infinity
+        window = nil; windowAt = -.infinity
+    }
+}
+
+// MARK: - Leitor
+
+/// Lê o Dock (a cada 3 s), a fileira debaixo do cursor e a janela numa fila `.utility` própria e entrega na fila de quem
+/// chama. Fase 6: com cache (`SnapReadCache`) — cursor ainda dentro da fileira lida = sem pergunta nova ao AX —,
+/// limite de taxa, teto curto por mensagem e pausa quando o app demora a responder.
 final class SnapProbe: @unchecked Sendable {
-    // `busy`/`lastRow`/`lastDock` só são tocados na fila de quem chama (a fila do Vision).
+    /// Teto por mensagem do AX nos elementos da fileira (s) e o teto global (o mesmo do `TargetProbe`).
+    static let elementTimeout: Float = 0.12
+    static let globalTimeout: Float = 0.25
+
+    // Tudo abaixo (menos `queue` e `source`) só é tocado na fila de quem chama (a fila do Vision).
     private let queue = DispatchQueue(label: "airgesture.snap", qos: .utility)
+    private let source: any SnapTargetSource
     private var busy = false
-    private var lastRow: TimeInterval = -.infinity
     private var lastDock: TimeInterval = -.infinity
-    private var lastWindow: TimeInterval = -.infinity
+    private var cache = SnapReadCache()
+
+    init(source: any SnapTargetSource = AXSnapTargetSource()) { self.source = source }
+
+    /// Joga fora a fileira e a janela guardadas (chame na fila de quem chama `maybeRead`, ex.: depois de rolar).
+    func invalidate() { cache.invalidate() }
 
     func maybeRead(cursor c: CGPoint, wantRow: Bool, wantWindow: Bool = false, at t: TimeInterval, replyQueue: DispatchQueue,
                    dock: @escaping @Sendable ((items: [CGRect], titles: [String], vertical: Bool)?) -> Void,
@@ -287,21 +391,36 @@ final class SnapProbe: @unchecked Sendable {
                    windowHit: @escaping @Sendable (ResizableWindowHit?) -> Void = { _ in }) {
         guard !busy else { return }
         let readDock = t - lastDock > 3
-        let readRow = wantRow && t - lastRow > 0.3
-        let readWindow = wantWindow && t - lastWindow > 0.3
+        let rowDo = wantRow ? cache.rowDecision(at: c, t: t) : .skip
+        let winDo = wantWindow ? cache.windowDecision(at: c, t: t) : .skip
+        let readRow = rowDo == .read, readWindow = winDo == .read
+        // Do cache: entrega sem tocar no AX (o `setRow`/`setWindow` da sessão aceitam a mesma leitura de novo).
+        if rowDo == .cached || winDo == .cached {
+            let r = cache.row, w = cache.window
+            let sendRow = rowDo == .cached, sendWin = winDo == .cached
+            replyQueue.async {
+                if sendRow { row(r) }
+                if sendWin { window(w.flatMap { $0.isOwn ? nil : $0.frame }); windowHit(w) }
+            }
+        }
         guard readDock || readRow || readWindow else { return }
         if readDock { lastDock = t }
-        if readRow { lastRow = t }
-        if readWindow { lastWindow = t }
+        if readRow { cache.rowRequested(at: t) }
+        if readWindow { cache.windowRequested(at: t) }
         busy = true
+        let src = source
         queue.async { [self] in
-            let d = readDock ? DockItemsLocator.read() : nil
-            let r = readRow && !TargetProbe.ownWindowUnder(c) ? UIRowLocator.row(at: c) : nil
+            let d = readDock ? src.dock() : nil
+            let started = ProcessInfo.processInfo.systemUptime
+            let r = readRow ? src.row(at: c) : nil
+            let took = ProcessInfo.processInfo.systemUptime - started
             // Uma leitura do CGWindowList só: o quadro (ímã) e o dono (redimensionar pelo canto, 03/12/2026).
-            let hit = readWindow ? WindowFrameLocator.lookup(at: c) : nil
+            let hit = readWindow ? src.window(at: c) : nil
             let w = hit.flatMap { $0.isOwn ? nil : $0.frame }
             replyQueue.async { [self] in
                 busy = false
+                if readRow { cache.storeRow(r, at: t, took: took) }
+                if readWindow { cache.storeWindow(hit, at: t) }
                 if readDock { dock(d) }
                 if readRow { row(r) }
                 if readWindow { window(w); windowHit(hit) }
