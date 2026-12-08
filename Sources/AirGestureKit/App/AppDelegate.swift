@@ -33,6 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         s.scrollEnabled = defaults.object(forKey: "scrollEnabled") as? Bool ?? true
         s.minimizeEnabled = defaults.object(forKey: "minimizeEnabled") as? Bool ?? true
         s.targetBrake = defaults.object(forKey: "targetBrake") as? Bool ?? true
+        s.economyMode = defaults.object(forKey: "economyMode") as? Bool ?? true
         return s
     }
 
@@ -170,6 +171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             var line = status.activity.rawValue
             if let h = status.hand { line += h == 1 ? " · mão direita" : (h == -1 ? " · mão esquerda" : "") }
             if status.fps > 1 { line += String(format: " · %.0f qps", status.fps) }
+            if status.visionFPS > 0 { line += " · lendo \(status.visionFPS)/s" + (status.throttled ? " (calor/energia)" : "") }
             let st = NSMenuItem(title: line, action: nil, keyEquivalent: "")
             st.isEnabled = false
             menu.addItem(st)
@@ -199,6 +201,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let brake = entry("Frear perto de botões e caixas de diálogo", #selector(toggleBrake))
         brake.state = settings.targetBrake ? .on : .off
         menu.addItem(brake)
+        let economy = entry("Modo econômico (MacBook Air)", #selector(toggleEconomy))
+        economy.state = settings.economyMode ? .on : .off
+        economy.toolTip = "Lê a mão a 60/30/15 quadros por segundo conforme o uso, só em volta da mão e menos quando o Mac esquenta ou está em Pouca Energia."
+        menu.addItem(economy)
 
         menu.addItem(.separator())
         menu.addItem(entry("Como usar…", #selector(showHelp)))
@@ -233,6 +239,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func toggleBrake() {
         defaults.set(!settings.targetBrake, forKey: "targetBrake")
+        camera.apply(settings)
+    }
+
+    @objc private func toggleEconomy() {
+        defaults.set(!settings.economyMode, forKey: "economyMode")
         camera.apply(settings)
     }
 
