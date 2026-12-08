@@ -423,12 +423,17 @@ final class NodeLearner: @unchecked Sendable {
         // Funções: 1×/dia (a busca é maior), partindo dos valores em uso; vale ao religar o Air Gesture.
         lock.lock(); let due = enabled && (functionsTrainedAt.map { Date().timeIntervalSince($0) > 20 * 3600 } ?? true); lock.unlock()
         if due { text += " | funções: " + trainFunctions(base: VirtualMouseConfig.fromDefaults()).joined(separator: " · ") }
+        // Gestos novos do estilo visionOS (Fase 5): só roda com NOAHGestureVisionStyle ligada; 1×/dia; sem piora.
+        if let v = Self.extraDailyRetrain?() { text += " | " + v }
         Self.onRetrain?(text)
         return text
     }
 
     /// Avisado (fora da Main) a cada retreino, com o resumo — o tracker escreve no log do Air Gesture.
     nonisolated(unsafe) static var onRetrain: (@Sendable (String) -> Void)?
+    /// Retreinos extras no mesmo ciclo (Fase 5: `VisionGestureLearner` se registra ao ligar, só com a chave
+    /// `NOAHGestureVisionStyle`). nil = nada roda (padrão).
+    nonisolated(unsafe) static var extraDailyRetrain: (@Sendable () -> String?)?
 
     private static func write(_ s: Saved, to url: URL) {
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
